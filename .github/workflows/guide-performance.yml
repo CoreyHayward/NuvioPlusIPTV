@@ -1,0 +1,117 @@
+name: Large IPTV guide performance (isolated)
+on:
+  push:
+    branches: [diagnostics/tv-guide-performance]
+  workflow_dispatch:
+    inputs:
+      baseline_sha:
+        description: Optional exact SHA of a previous commit containing this harness
+        required: false
+        default: ''
+      fixture_size:
+        description: Fixture size (full = 60k channels, smoke = 600)
+        type: choice
+        options: [full, smoke]
+        default: full
+permissions:
+  contents: read
+concurrency:
+  group: guide-performance-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  guide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      CI_USE_DEBUG_SIGNING: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: vpn-android/native/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Verify fixture generator
+        run: |
+          cd ci/benchmarks/guide
+          python3 -m unittest -v test_fixture.py
+      - name: Install CMake and enable emulator acceleration
+        run: |
+          set -euo pipefail
+          if [ ! -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "cmake;3.22.1" || test -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm
+      - name: Compile benchmark APKs (no keys or publication)
+        env:
+          BASE_SHA: ${{ inputs.baseline_sha }}
+        run: |
+          set -euo pipefail
+          build() {
+            cd "$1"
+            chmod +x gradlew
+            ./gradlew :app:assembleFullDebug :app:assembleFullDebugAndroidTest -PprCi=true -Pdebuggable=true --stacktrace
+          }
+          if [[ -n "$BASE_SHA" ]]; then
+            [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            git cat-file -e "$BASE_SHA^{commit}"
+            base="$RUNNER_TEMP/guide-perf-baseline"
+            test ! -e "$base"
+            git worktree add --detach "$base" "$BASE_SHA"
+            test -f "$base/app/src/androidTest/java/com/nuvio/tv/livetv/perf/LargeGuidePerformanceTest.kt"
+            build "$base"
+            echo "GUIDE_BASE_WORKTREE=$base" >> "$GITHUB_ENV"
+          fi
+          build "$GITHUB_WORKSPACE"
+          ./gradlew --stop
+      - name: Generate fixture and serve locally
+        env:
+          SIZE: ${{ inputs.fixture_size }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          fixture="$RUNNER_TEMP/guide-fixture"
+          if [[ "$SIZE" == smoke ]]; then
+            python3 ci/benchmarks/guide/fixture.py "$fixture" --channels 600 --group-size 100 --guide-channels 100 --hours 24
+          else
+            python3 ci/benchmarks/guide/fixture.py "$fixture"
+          fi
+          cp "$fixture/manifest.json" out/
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$fixture" > out/fixture-server.log 2>&1 &
+          echo "GUIDE_FIXTURE_DIR=$fixture" >> "$GITHUB_ENV"
+          curl --fail --retry 5 --retry-connrefused http://127.0.0.1:8765/manifest.json
+      - name: Measure constrained Android TV emulator
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 30
+          target: android-tv
+          arch: x86
+          profile: tv_1080p
+          cores: 2
+          ram-size: 2048M
+          heap-size: 256M
+          disk-size: 4096M
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash ci/benchmarks/guide/run.sh out
+      - name: Summarise verified measurements
+        run: |
+          python3 ci/benchmarks/guide/summarize.py out | tee out/summary.md
+          cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guide-performance-results
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
