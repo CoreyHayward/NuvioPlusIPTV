@@ -63,11 +63,26 @@ jobs:
           BASE_SHA: ${{ inputs.baseline_sha }}
         run: |
           set -euo pipefail
-          build() {
+          # The benchmark is self-contained. Existing upstream AndroidTest sources
+          # currently have unrelated compile errors; isolate this one test in each
+          # disposable checkout and restore the other sources even if Gradle fails.
+          build() (
             cd "$1"
+            test_src=app/src/androidTest/java
+            bench=com/nuvio/tv/livetv/perf/LargeGuidePerformanceTest.kt
+            test -f "$test_src/$bench"
+            backup=$(mktemp -d "$RUNNER_TEMP/guide-test-sources.XXXXXX")
+            mv "$test_src" "$backup/original"
+            restore_sources() {
+              mv "$test_src" "$backup/benchmark-only"
+              mv "$backup/original" "$test_src"
+            }
+            trap restore_sources EXIT
+            mkdir -p "$(dirname "$test_src/$bench")"
+            cp "$backup/original/$bench" "$test_src/$bench"
             chmod +x gradlew
-            ./gradlew :app:assembleFullDebug :app:assembleFullDebugAndroidTest -PprCi=true -Pdebuggable=true --stacktrace
-          }
+            ./gradlew :app:assembleFullDebug :app:assembleFullDebugAndroidTest -PprCi=true -Pdebuggable=true --build-cache --stacktrace
+          )
           if [[ -n "$BASE_SHA" ]]; then
             [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
             git cat-file -e "$BASE_SHA^{commit}"
