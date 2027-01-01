@@ -18,6 +18,7 @@ public:
     jmethodID establish, protect;
     std::thread thread;
     std::atomic<long long> received{0}, sent{0}, authenticated{0};
+    std::atomic<long long> tunWriteErrors{0}, tunReadErrors{0};
     std::atomic<bool> ended{false}, closing{false}, authRejected{false};
     void note(const std::string &text) {
         if (text.empty()) return;
@@ -127,6 +128,7 @@ public:
     void clock_tick() override {
         if (closing) { stop(); return; }
         auto stats = transport_stats(); received = stats.bytesIn; sent = stats.bytesOut;
+        auto tun = tun_stats(); tunWriteErrors = tun.errorsIn; tunReadErrors = tun.errorsOut;
     }
     void log(const core::LogInfo &) override {}
     void acc_event(const core::AppCustomControlMessageEvent &) override {}
@@ -205,9 +207,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_nuvio_vpn_android_OpenVpnSession_sta
 extern "C" JNIEXPORT jlongArray JNICALL Java_com_nuvio_vpn_android_OpenVpnSession_statsNative(
         JNIEnv *env, jclass, jlong handle) {
     auto *s = reinterpret_cast<Session *>(handle);
-    jlong values[] = {s->received.load(), s->sent.load(), s->authRejected ? -2LL : s->ended ? -1LL : s->authenticated.load()};
-    auto out = env->NewLongArray(3);
-    if (out) env->SetLongArrayRegion(out,0,3,values);
+    jlong values[] = {s->received.load(), s->sent.load(), s->authRejected ? -2LL : s->ended ? -1LL : s->authenticated.load(), s->tunWriteErrors.load(), s->tunReadErrors.load()};
+    auto out = env->NewLongArray(5);
+    if (out) env->SetLongArrayRegion(out,0,5,values);
     return out;
 }
 extern "C" JNIEXPORT void JNICALL Java_com_nuvio_vpn_android_OpenVpnSession_stopNative(

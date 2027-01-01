@@ -15,6 +15,7 @@ final class HttpStreamTunnel implements TunnelEngine {
     static { System.loadLibrary("nuvio-http-vpn"); }
     private volatile long handle;
     private volatile OpenVpnEngine openVpn;
+    private volatile boolean largerOpenVpnBuffers;
     final int port;
     final String token;
     volatile boolean retiring;
@@ -45,6 +46,7 @@ final class HttpStreamTunnel implements TunnelEngine {
         configured = true;
     }
     void configureOpenVpn(VpnConnectionService service, String id) throws Exception {
+        largerOpenVpnBuffers = OpenVpnBufferDiagnostics.enabled(service);
         openVpn = OpenVpnSession.selected(service, id, this);
         configured = true;
     }
@@ -52,7 +54,16 @@ final class HttpStreamTunnel implements TunnelEngine {
         JSONArray ips = new JSONArray();
         for (String cidr : addresses) ips.put(cidr.substring(0, cidr.lastIndexOf('/')));
         return attachOpenVpnNative(handle, new JSONObject().put("addresses", ips)
-                .put("dns", new JSONArray(java.util.Arrays.asList(dns))).put("mtu", mtu).toString());
+                .put("dns", new JSONArray(java.util.Arrays.asList(dns))).put("mtu", mtu)
+                .put("largerBuffers", largerOpenVpnBuffers).toString());
+    }
+    String packetDiagnostics() {
+        if (handle == 0 || openVpn == null) return "";
+        String report = packetReportNative(handle);
+        if (report == null || report.isEmpty()) return "";
+        OpenVpnEngine current = openVpn;
+        return report + "\n" + (current instanceof OpenVpnSession ? ((OpenVpnSession) current).packetErrors()
+                : "Core TUN errors: unavailable (compatibility engine)");
     }
     private String input(Config config) throws IOException {
         try {
@@ -109,6 +120,7 @@ final class HttpStreamTunnel implements TunnelEngine {
         handle = 0;
         if (old != 0) stopNative(old);
     }
+    private static native String packetReportNative(long handle);
     private static native int attachOpenVpnNative(long handle, String input);
     private static native long startNative(String configuration);
     private static native void stopNative(long handle);

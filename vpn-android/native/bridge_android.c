@@ -105,3 +105,11 @@ JNIEXPORT jint JNICALL Java_com_nuvio_vpn_android_HttpStreamTunnel_attachOpenVpn
     (*env)->ReleaseStringUTFChars(env,input,text);
     return fd;
 }
+
+JNIEXPORT jstring JNICALL Java_com_nuvio_vpn_android_HttpStreamTunnel_packetReportNative(JNIEnv *env, jclass type, jlong handle) {
+    char *detail = nuvioPacketReport((long long)handle);
+    if (detail == NULL) return NULL;
+    jstring result = (*env)->NewStringUTF(env, detail);
+    free(detail);
+    return result;
+}

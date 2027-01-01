@@ -16,6 +16,7 @@ final class OpenVpnSession implements OpenVpnEngine {
     private final VpnConnectionService service;
     private final HttpStreamTunnel proxy;
     private long handle;
+    private String lastTunErrors = "Core TUN errors: unavailable";
 
     private OpenVpnSession(VpnConnectionService service, HttpStreamTunnel proxy) {
         this.service = service;
@@ -108,8 +109,10 @@ final class OpenVpnSession implements OpenVpnEngine {
     }
     @Override public TunnelTraffic statistics() {
         long[] values = statsNative(handle);
+        if (values.length == 5) lastTunErrors = "Core TUN write/read errors: " + values[3] + "/" + values[4];
         return new TunnelTraffic(values[0], values[1], values[2] > 0, values[2]);
     }
+    String packetErrors() { return lastTunErrors; }
     @Override public boolean probe() { return AppVpnProbe.verify(service); }
     @Override public String egress() { return AppVpnProbe.egress(service); }
     @Override public void close() {

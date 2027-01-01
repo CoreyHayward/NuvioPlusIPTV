@@ -274,6 +274,7 @@ public final class VpnConnectionService extends android.net.VpnService {
             connectedLan = lan;
             started = SystemClock.elapsedRealtime();
             VpnPlaybackDiagnostics.INSTANCE.resetConnection();
+            OpenVpnBufferDiagnostics.update("");
             verificationReport = new VpnVerificationReport();
             lastProbe = lastEgressProbe = 0;
             probeVerified = false;
@@ -479,6 +480,9 @@ public final class VpnConnectionService extends android.net.VpnService {
             String line = VpnPlaybackDiagnostics.INSTANCE.sample(stats.received, stats.sent, stats.session,
                     scope.name(), type, phase.name(), now - started);
             if (line != null) event(line);
+            String packetReport = engine instanceof HttpStreamTunnel ? ((HttpStreamTunnel) engine).packetDiagnostics() : "";
+            OpenVpnBufferDiagnostics.update(packetReport);
+            if (line != null && !packetReport.isEmpty()) event(packetReport.replace('\n', ';'));
             String waiting = verificationReport.sample(phase, enteredWaiting, SystemClock.elapsedRealtime(), stats,
                     verifiedSession, probeVerified, () -> engine instanceof HttpStreamTunnel ? ((HttpStreamTunnel) engine).lastProbeDetail() : null,
                     () -> engine instanceof HttpStreamTunnel ? ((HttpStreamTunnel) engine).lastProbeChecks() : null);
@@ -512,6 +516,7 @@ public final class VpnConnectionService extends android.net.VpnService {
         egressLookup = null;
     }
     private void closeEngine() {
+        OpenVpnBufferDiagnostics.update("");
         cancelEgressLookup();
         TunnelEngine closing = engine;
         if (closing != null && scope == ProtectionMode.APP_WIDE) VpnTorrentGate.tunnelClosing();

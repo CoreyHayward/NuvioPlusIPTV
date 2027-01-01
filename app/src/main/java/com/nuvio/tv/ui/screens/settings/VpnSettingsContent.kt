@@ -47,6 +47,7 @@ import com.nuvio.tv.ui.components.NuvioDialog
 import com.nuvio.tv.ui.screens.account.InputField
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.vpn.android.DocumentPicker
+import com.nuvio.vpn.android.OpenVpnBufferDiagnostics
 import com.nuvio.vpn.android.VpnSettingsController
 import kotlinx.coroutines.delay
 import com.nuvio.vpn.android.R as VpnR
@@ -78,6 +79,7 @@ fun VpnSettingsContent(initialFocusRequester: FocusRequester? = null) {
     var connection by remember { mutableStateOf<VpnSettingsController.Connection?>(runCatching { controller.connection() }.getOrNull()) }
     var dialog by remember { mutableStateOf<VpnDialog?>(null) }
     var pickingOpenVpn by remember { mutableStateOf(false) }
+    var largerBuffers by remember { mutableStateOf(OpenVpnBufferDiagnostics.enabled(context)) }
     var trailersOutside by remember { mutableStateOf(TrailerVpnRoute.chosen()) }
     var aroundWhenItFails by remember { mutableStateOf(AroundVpn.whenItFails()) }
     // The top row (the connection card) takes the focus when the pane opens, and is where focus lands
@@ -202,6 +204,21 @@ fun VpnSettingsContent(initialFocusRequester: FocusRequester? = null) {
                             modifier = Modifier.focusRequester(topRequester)
                         )
                     }
+                }
+            }
+            item(key = "openvpn-buffer-test") {
+                SettingsGroupCard(title = "OpenVPN performance test") {
+                    SettingsToggleRow(
+                        title = "Larger OpenVPN packet buffers",
+                        subtitle = "Diagnostic build only. Reconnect after changing. Off uses original OS buffers; on requests 256 KiB send buffers. Applies to HTTP/HTTPS stream modes.",
+                        checked = largerBuffers,
+                        onToggle = {
+                            OpenVpnBufferDiagnostics.setEnabled(context, !largerBuffers)
+                            largerBuffers = OpenVpnBufferDiagnostics.enabled(context)
+                        },
+                        enabled = !busy
+                    )
+                    SettingsNote(text = "Open the connection status card for live packet counters. Switch protection off and back on to apply the selected mode.")
                 }
             }
             item(key = "choices") { SettingChoices { ChoicePageLine(listOf("live/vpn_profiles_v1")) } }
@@ -347,7 +364,7 @@ fun VpnSettingsContent(initialFocusRequester: FocusRequester? = null) {
             if (live != null) NuvioDialog(
                 onDismiss = { dialog = null },
                 title = live.title,
-                subtitle = live.details(),
+                subtitle = listOf(live.details(), OpenVpnBufferDiagnostics.latest()).filter { it.isNotBlank() }.joinToString("\n\n"),
                 width = 600.dp
             ) {
                 SettingsDialogActionRow {

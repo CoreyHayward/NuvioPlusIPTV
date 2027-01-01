@@ -133,3 +133,11 @@ func nuvioAttachOpenVPN(id C.longlong, encoded *C.char) C.int {
 	}
 	return -1
 }
+
+//export nuvioPacketReport
+func nuvioPacketReport(id C.longlong) *C.char {
+	if tunnel := nativeTunnel(int64(id)); tunnel != nil {
+		return C.CString(tunnel.packetReport())
+	}
+	return C.CString("")
+}
