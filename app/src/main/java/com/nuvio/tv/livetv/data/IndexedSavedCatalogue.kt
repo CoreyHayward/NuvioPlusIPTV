@@ -84,9 +84,10 @@ internal class IndexedSavedCatalogue private constructor(
         keys.mapNotNull { find(it, last) }
 
     /**
-     * Exact Kotlin substring semantics, including Unicode case handling. SQLite's built-in NOCASE
-     * is ASCII-only, so scan the small metadata cursor, never decode the entire playlist. Search
-     * matches by name/number precede show-only matches, with stable ordering in both partitions.
+     * Exact Kotlin substring semantics, including Unicode case handling. For ASCII queries,
+     * SQLite can rule out non-matching printable ASCII names; all other names still reach the
+     * Kotlin matcher (e.g. Turkish I, long S and Kelvin sign). Non-ASCII queries use the existing
+     * full metadata scan. Name/number matches precede show-only matches in stable order.
      */
     @Synchronized fun search(query: String, sort: ChannelSort, offset: Int, limit: Int,
                              showKeys: Set<String> = emptySet()): Page {
@@ -99,7 +100,12 @@ internal class IndexedSavedCatalogue private constructor(
         var shows = 0
         val namedShowKeys = HashSet<String>()
         fun matches(name: String, number: Int) = name.contains(q, ignoreCase = true) || number.toString() == q
-        db.rawQuery("SELECT name,number,channel_key,offset FROM channel ORDER BY $order", null).use { cursor ->
+        val asciiQuery = q.all { it in ' '..'~' }
+        val where = if (asciiQuery)
+            " WHERE ascii_name=0 OR instr(lower(name),?)>0 OR CAST(number AS TEXT)=?"
+        else ""
+        val filter = if (asciiQuery) arrayOf(q.lowercase(java.util.Locale.ROOT), q) else null
+        db.rawQuery("SELECT name,number,channel_key,offset FROM channel$where ORDER BY $order", filter).use { cursor ->
             while (cursor.moveToNext()) {
                 if (matches(cursor.getString(0), cursor.getInt(1))) {
                     if (names >= offset && rows.size < limit) rows += read(cursor.getLong(3))
@@ -134,7 +140,7 @@ internal class IndexedSavedCatalogue private constructor(
 
     companion object {
         const val HOT_ROWS = 128
-        private const val SCHEMA_VERSION = 1
+        private const val SCHEMA_VERSION = 2
 
         /**
          * A missing/stale/corrupt index never changes the original saved cache. Return null and
@@ -179,13 +185,13 @@ internal class IndexedSavedCatalogue private constructor(
                 val db = SQLiteDatabase.openOrCreateDatabase(tmp, null)
                 try {
                     db.execSQL("CREATE TABLE metadata(schema_version INTEGER NOT NULL,generation TEXT NOT NULL,cache_length INTEGER NOT NULL,record_count INTEGER NOT NULL)")
-                    db.execSQL("CREATE TABLE channel(ordinal INTEGER PRIMARY KEY,offset INTEGER NOT NULL,channel_key TEXT NOT NULL,source_id TEXT NOT NULL,group_id TEXT NOT NULL,group_title TEXT NOT NULL,name TEXT NOT NULL,number INTEGER NOT NULL,name_rank INTEGER NOT NULL)")
+                    db.execSQL("CREATE TABLE channel(ordinal INTEGER PRIMARY KEY,offset INTEGER NOT NULL,channel_key TEXT NOT NULL,source_id TEXT NOT NULL,group_id TEXT NOT NULL,group_title TEXT NOT NULL,name TEXT NOT NULL,number INTEGER NOT NULL,name_rank INTEGER NOT NULL,ascii_name INTEGER NOT NULL)")
                     // Sort only compact name keys, once. Do not populate the app-wide name cache.
                     val names = ArrayList<String>(reader.size)
                     val matchers = ChannelNameMatchers()
                     db.beginTransaction()
                     try {
-                        db.compileStatement("INSERT INTO channel VALUES(?,?,?,?,?,?,?,?,?)").use { insert ->
+                        db.compileStatement("INSERT INTO channel VALUES(?,?,?,?,?,?,?,?,?,?)").use { insert ->
                             reader.forEach { ordinal, at, row ->
                                 insert.clearBindings()
                                 insert.bindLong(1, ordinal.toLong())
@@ -197,6 +203,7 @@ internal class IndexedSavedCatalogue private constructor(
                                 insert.bindString(7, row.name)
                                 insert.bindLong(8, row.number.toLong())
                                 insert.bindLong(9, 0)
+                                insert.bindLong(10, if (row.name.all { it in ' '..'~' }) 1L else 0L)
                                 insert.executeInsert()
                                 names += ChannelNameSort.uncachedKey(row.name, matchers)
                             }

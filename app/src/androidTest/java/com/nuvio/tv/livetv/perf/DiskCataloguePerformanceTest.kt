@@ -85,7 +85,7 @@ class DiskCataloguePerformanceTest {
         val one=row(2,"UK: Channel 2")
         val duplicate=one.copy(url="https://example.invalid/alternate")
         val rows=listOf(row(10,"HD Channel 10"),one,row(4,"İstanbul", "h"),row(3,"Ⓒhannel 03"),
-            duplicate,row(1,"Sky One","h"),row(7,"CHANNÉL 7"),row(8,"iSTANBUL"))
+            duplicate,row(1,"Sky One","h"),row(7,"CHANNÉL 7"),row(8,"iSTANBUL"),row(11,"Kelvin"),row(12,"ſport"),row(13,"KELVIN"),row(14,"Sport"),row(15,"Écran"),row(16,"100% _ [HD]"),row(17,"İnfo 01"),row(18,"Info 01"))
         fun save(target:File,list:List<LiveChannel>) {
             val table=list.flatMap { listOf(it.sourceId,it.sourceName,it.groupId,it.group) + it.headers.keys +
                 listOfNotNull(it.catchup?.type,it.drm?.scheme) }.distinct().withIndex().associate { it.value to it.index }
@@ -116,7 +116,7 @@ class DiskCataloguePerformanceTest {
                     }
                 }
                 val shows=setOf(rows[0].key, rows[5].key, rows[6].key)
-                for (q in listOf("channel","ISTANBUL","2","nothing","")) {
+                for (q in listOf("channel","ISTANBUL","2","nothing","","kelvin","K","ſport","sPort","écran","%","_","[HD]","info","01","15","0015","İ","i","HANNEL")) {
                     val matches=rows.filter { it.name.contains(q,ignoreCase=true)||it.number.toString()==q }
                     val named=matches.mapTo(HashSet()){it.key}
                     val wanted=if(q.isBlank()) emptyList() else sortLiveTvChannels(matches,sort)+
