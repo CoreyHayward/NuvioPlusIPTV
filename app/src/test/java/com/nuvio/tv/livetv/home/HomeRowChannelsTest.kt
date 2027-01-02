@@ -342,4 +342,94 @@ class HomeRowChannelsTest {
             assertNotSame(caller, channels.thread.get())
         } finally { owner.cancel() }
     }
+
+    @Test
+    fun `large direct favorites and recent rows only read the lineup once`() {
+        val channels = List(60_000) { i -> channel("feed-$i", "group-${i % 120}", i) }
+        val user = LiveUserState(
+            favorites = (0 until 50).map { "feed-${it * 101}" }.reversed(),
+            recent = (0 until 30).map { "feed-${it * 157}" },
+            hiddenChannels = setOf("feed-0"), hiddenGroups = setOf("group-101")
+        )
+        for (source in listOf("favorites", "recent")) {
+            for (sort in ChannelSort.entries) {
+                val settings = LiveTvSettings(homeRowSource = source, channelSort = sort, sequentialNumbers = true)
+                val old = Counted(channels)
+                val expected = buildUi(old, user, settings, homeRowGroup(settings), "", true, exactGroup = true).channels
+                val fast = Counted(channels)
+                assertEquals(expected, selectHomeRowChannels(fast, user, settings))
+                assertEquals(60_000, fast.reads.get())
+                assertTrue(old.reads.get() > fast.reads.get())
+            }
+        }
+    }
+
+    @Test
+    fun `empty favorites and recent do not inspect the lineup`() {
+        val channels = object : AbstractList<LiveChannel>() {
+            override val size = 60_000
+            override fun get(index: Int): LiveChannel = error("Read empty Home row input")
+        }
+        for (source in listOf("favorites", "recent")) {
+            assertTrue(selectHomeRowChannels(channels, LiveUserState(), LiveTvSettings(homeRowSource = source)).isEmpty())
+        }
+    }
+
+    @Test
+    fun `direct favorite priority preserves duplicate-key fallback and hidden sources`() {
+        val channels = listOf(
+            channel("a", "visible"), channel("a", "hidden"), channel("b", "hidden"),
+            channel("c").copy(sourceId = "hidden-source"), channel("d"), channel("e")
+        )
+        val user = LiveUserState(favorites = listOf("c", "b", "a", "a"), recent = listOf("b", "a", "c"),
+            hiddenGroups = setOf("hidden"), hiddenPlaylists = setOf("hidden-source"))
+        for (source in listOf("favorites", "recent")) {
+            val settings = LiveTvSettings(homeRowSource = source, channelSort = ChannelSort.NAME)
+            val expected = buildUi(channels, user, settings, homeRowGroup(settings), "", true, exactGroup = true).channels
+            assertEquals(expected, selectHomeRowChannels(channels, user, settings))
+        }
+    }
+
+    @Test
+    fun `large name-sorted home row microbenchmark preserves exact channels`() {
+        val channels = List(60_000) { i ->
+            channel("feed-$i", "group-${i % 120}", i).copy(name = "Channel ${(i * 7919) % 60000}")
+        }
+        val user = LiveUserState(favorites = (0 until 37).map { "feed-${it * 997}" })
+        val settings = LiveTvSettings(homeRowSource = "favorites", channelSort = ChannelSort.NAME)
+        fun baseline() = buildUi(channels, user, settings, homeRowGroup(settings), "", true, exactGroup = true).channels
+        fun candidate() = selectHomeRowChannels(channels, user, settings)
+        val expected = baseline()
+        assertEquals(37, expected.size)
+        repeat(3) { assertEquals(expected, baseline()); assertEquals(expected, candidate()) }
+        val raw = ArrayList<Long>()
+        val fast = ArrayList<Long>()
+        repeat(5) {
+            var start = System.nanoTime()
+            val old = baseline()
+            raw += System.nanoTime() - start
+            start = System.nanoTime()
+            val next = candidate()
+            fast += System.nanoTime() - start
+            assertEquals(expected, old)
+            assertEquals(expected, next)
+            next.forEachIndexed { i, c -> assertSame(expected[i], c) }
+        }
+        println("HOME_ROW_MICROBENCH raw_ns=${raw.sorted()[2]} fast_ns=${fast.sorted()[2]} count=${channels.size} favorites=${expected.size}")
+    }
+
+
+    @Test
+    fun `favorite placement and parental lock keep the full catalogue rules`() {
+        val channels = listOf(channel("a", "locked"), channel("b"), channel("c"))
+        val spot = ChannelPlacement.keyFor("a", "custom:copy")
+        val user = LiveUserState(favorites = listOf(spot, "b"),
+            customGroups = listOf(CustomGroup("custom:copy", "Copy", listOf(spot))),
+            lockedGroups = setOf("locked"), channelNames = mapOf(spot to "My copy"))
+        for (pin in listOf("", "1234")) {
+            val settings = LiveTvSettings(homeRowSource = "favorites", parentalPin = pin)
+            val expected = buildUi(channels, user, settings, homeRowGroup(settings), "", true, exactGroup = true).channels
+            assertEquals(expected, selectHomeRowChannels(channels, user, settings))
+        }
+    }
 }

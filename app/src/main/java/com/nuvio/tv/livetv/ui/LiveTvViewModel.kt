@@ -1628,17 +1628,9 @@ class LiveTvViewModel @Inject constructor(
         // quality or audio track (several saves on every channel change) rebuilt the row's list over
         // every channel each time.
         combine(displayChannels, userState.distinctUntilChanged { a, b -> sameForLists(a, b) }, settings) { channels, user, s ->
-            if (!s.homeRowEnabled || channels.isEmpty()) emptyList()
-            else {
-                val groupId = when (s.homeRowSource) {
-                    "favorites", "" -> ChannelGroup.FAVORITES
-                    "recent" -> ChannelGroup.RECENT
-                    else -> s.homeRowSource
-                }
-                // Every channel in the group (no limit setting any more), up to a sane maximum.
-                val limit = 200
-                buildUi(channels, user, s, groupId, "", true, exactGroup = true, context = recorder.appContext).channels.take(limit).map { it.key }
-            }
+            // Same exact selection as the cards, without preparing all 60k rows
+            // when only a few Favorites/Recently watched keys are needed.
+            com.nuvio.tv.livetv.home.selectHomeRowChannels(channels, user, s).take(200).map { it.key }
         }.flowOn(Dispatchers.Default).distinctUntilChanged()
 
     init {

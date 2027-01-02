@@ -76,6 +76,36 @@ internal fun homeRowEntries(
     }
 }
 
+/**
+ * A Favorites/Recently watched row contains only its saved feed keys. When there's
+ * no parental PIN and none of those keys is a copy spot, restrict the large lineup
+ * before preparing it: the existing exact-group builder still owns all sorting,
+ * hidden playlist/group rules, manual order, and sequential numbering.
+ * Keep the full catalogue for parental group detection and placement lookups.
+ */
+internal fun selectHomeRowChannels(
+    channels: List<LiveChannel>,
+    user: LiveUserState,
+    s: LiveTvSettings,
+): List<LiveChannel> {
+    if (!s.homeRowEnabled || channels.isEmpty()) return emptyList()
+    val group = homeRowGroup(s)
+    val requested = when (group) {
+        ChannelGroup.FAVORITES -> user.favorites
+        ChannelGroup.RECENT -> user.recent
+        else -> null
+    }
+    if (requested != null && requested.isEmpty()) return emptyList()
+    val lineup = if (requested != null &&
+        requested.size < channels.size &&
+        !ParentalControls.enabled(s) &&
+        requested.none(ChannelPlacement::isPlacement)) {
+        val keys = requested.toHashSet()
+        channels.filter { it.key in keys }
+    } else channels
+    return buildUi(lineup, user, s, group, "", true, exactGroup = true).channels
+}
+
 private class HomeRowInputs(
     val channels: List<LiveChannel>,
     val user: LiveUserState,
@@ -99,8 +129,7 @@ internal fun homeRowChannelSelections(
             a.user == b.user && sameRowSettings(a.settings, b.settings)
     }.map { input ->
         val s = input.settings
-        val list = if (!s.homeRowEnabled || input.channels.isEmpty()) emptyList()
-            else buildUi(input.channels, input.user, s, homeRowGroup(s), "", true, exactGroup = true).channels
+        val list = selectHomeRowChannels(input.channels, input.user, s)
         list to s
     }.flowOn(dispatcher).distinctUntilChanged()
         // Keep one result, rather than a queue of playlist-sized snapshots for a slow collector.
