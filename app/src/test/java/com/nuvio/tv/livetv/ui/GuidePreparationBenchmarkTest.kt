@@ -7,7 +7,6 @@ import com.nuvio.tv.livetv.model.LiveUserState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
-import java.lang.management.ManagementFactory
 
 /** Host-JVM algorithm comparison, not Android UI/frame timing. */
 class GuidePreparationBenchmarkTest {
@@ -18,10 +17,22 @@ class GuidePreparationBenchmarkTest {
     }
     private val options = LiveTvSettings(channelSort = ChannelSort.PLAYLIST)
     private val order = (1..30).map { (it * 17) % 120 }
-    private val allocation = ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
-    private fun allocationBytes(): Long =
-        allocation?.takeIf { it.isThreadAllocatedMemorySupported && it.isThreadAllocatedMemoryEnabled }
-            ?.getThreadAllocatedBytes(Thread.currentThread().id) ?: -1L
+    // Android's unit-test compiler uses an Android boot classpath. The actual
+    // host JVM exposes the optional allocation measurement through reflection.
+    private val allocation = runCatching {
+        val factory = Class.forName("java.lang.management.ManagementFactory")
+        val bean = factory.getMethod("getThreadMXBean").invoke(null)
+        val api = Class.forName("com.sun.management.ThreadMXBean")
+        if (api.isInstance(bean) &&
+            api.getMethod("isThreadAllocatedMemorySupported").invoke(bean) == true &&
+            api.getMethod("isThreadAllocatedMemoryEnabled").invoke(bean) == true) {
+            bean to api.getMethod("getThreadAllocatedBytes", java.lang.Long.TYPE)
+        } else null
+    }.getOrNull()
+    private fun allocationBytes(): Long = runCatching {
+        val (bean, method) = allocation ?: return -1L
+        (method.invoke(bean, Thread.currentThread().id) as Number).toLong()
+    }.getOrDefault(-1L)
 
     private fun checkedGroup(ui: LiveTvUiState, group: Int) {
         assertEquals(500, ui.channels.size)
