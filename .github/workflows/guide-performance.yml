@@ -1,7 +1,7 @@
 name: Large IPTV guide performance (isolated)
 on:
   push:
-    branches: [experiments/tv-guide-selective-stress]
+    branches: [experiments/tv-guide-selective-1gb-stress]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -25,11 +25,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ram: [1536]
+        ram: [1024]
     env:
       CI_USE_DEBUG_SIGNING: 'true'
       GUIDE_RAM_MIB: ${{ matrix.ram }}
       GUIDE_CAPTURE_TRACE: 'false'
+      GUIDE_LEAN_EMULATOR: 'true'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -116,7 +117,7 @@ jobs:
           build "$GITHUB_WORKSPACE"
           ./gradlew --stop
       - name: Verify combined focused regressions
-        if: matrix.ram == 1536
+        if: matrix.ram == 1024
         run: |
           set -euo pipefail
           backup=$(mktemp -d "$RUNNER_TEMP/guide-combined-regressions.XXXXXX")
