@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 /**
@@ -49,7 +50,9 @@ object MemoryPressure {
             override fun onLowMemory() { _events.tryEmit(Reason.SYSTEM_LOW) }
             override fun onConfigurationChanged(newConfig: Configuration) = Unit
         })
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        scope.launch { events.collect { com.nuvio.tv.livetv.ui.ChannelNameSort.clearCachedKeys() } }
+        scope.launch {
             val highShare = if (MemoryBudget.isLowRamTier) 0.72 else HIGH_SHARE
             var highReadings = 0
             while (true) {
