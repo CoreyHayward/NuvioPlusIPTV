@@ -20,6 +20,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -365,4 +367,146 @@ class LargeGuidePerformanceTest {
             peak.close()
         }
     }
+    /** Separate workload: actual Home content, settings rail and route transitions. */
+    @Test fun wholeAppNavigation() {
+        requireFixture()
+        val label = requireNotNull(args.getString("guidePerfLabel")).also { require(it.matches(Regex("[a-z0-9-]{1,32}"))) }
+        val addon = EntryPointAccessors.fromApplication(context.applicationContext,
+            com.nuvio.tv.livetv.data.AddonListEntryPoint::class.java).addonRepository()
+        val layout = EntryPointAccessors.fromApplication(context.applicationContext,
+            com.nuvio.tv.livetv.calendar.CalendarEntryPoint::class.java).layoutPreferences()
+        runBlocking {
+            withTimeout(60_000) { prefs.activeProfileReady.first { it } }
+            assertEquals(1, prefs.currentPlaylists().size)
+            assertEquals("$base/playlist.m3u", prefs.currentPlaylists().single().url)
+            val local = "$base/addon"
+            assertTrue(addon.fetchAddon(local) is com.nuvio.tv.core.network.NetworkResult.Success)
+            addon.setAddonOrder(listOf(local))
+            addon.setAddonEnabled(local, true)
+            withTimeout(60_000) { addon.getInstalledAddons().first { it.size == 1 && it.single().id == "local.nuvio.performance.fixture" && it.single().baseUrl == local } }
+            layout.setLayout(com.nuvio.tv.domain.model.HomeLayout.MODERN)
+            layout.setHeroSectionEnabled(false)
+            layout.setFocusedPosterBackdropExpandEnabled(false)
+            layout.setFocusedPosterBackdropTrailerEnabled(false)
+            layout.setPosterLabelsEnabled(true)
+            layout.setModernPosterLabelsEnabled(true)
+        }
+        val navRef = AtomicReference<androidx.navigation.NavHostController?>()
+        val route = AtomicReference("")
+        val phases = JSONObject()
+        val peak = PeakSampler()
+        fun nodeMatcher(title: String) = (hasText(title) or hasContentDescription(title)) and
+            SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus)
+        fun visible(title: String) {
+            val matcher = hasText(title) or hasContentDescription(title)
+            compose.waitUntil(90_000) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+            compose.onAllNodes(matcher)[0].assertIsDisplayed()
+        }
+        fun focus(title: String) {
+            compose.waitUntil(45_000) { compose.onAllNodes(nodeMatcher(title)).fetchSemanticsNodes().isNotEmpty() }
+            val node = compose.onAllNodes(nodeMatcher(title))[0]
+            node.performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+            node.assertIsFocused()
+        }
+        fun focusedLabels(): List<String> = compose.onAllNodes(isFocused()).fetchSemanticsNodes()
+            .flatMap { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        fun phase(name: String, keys: List<Int>, rapid: Boolean, assertion: () -> Unit) {
+            shell("dumpsys gfxinfo " + context.packageName + " reset")
+            val before = memory()
+            val settle = mutableListOf<Long>()
+            val t = now()
+            for (key in keys) {
+                val sent = now()
+                instrumentation.sendKeyDownUpSync(key)
+                if (!rapid) {
+                    compose.waitForIdle()
+                    instrumentation.waitForIdleSync()
+                    settle += now() - sent
+                }
+                Thread.sleep(if (rapid) 65 else 100)
+            }
+            compose.waitForIdle()
+            instrumentation.waitForIdleSync()
+            val elapsed = now() - t
+            Thread.sleep(300)
+            val dump = shell("dumpsys gfxinfo " + context.packageName + " framestats")
+            File(requireNotNull(context.getExternalFilesDir(null)), "guide-perf-$label-$name-gfxinfo.txt").writeText(dump)
+            val frames = gfxFrames(dump)
+            fun pct(p: Double): Any = if (frames.size >= 10)
+                frames[(ceil(frames.size*p).toInt()-1).coerceIn(frames.indices)] / 1_000_000.0 else JSONObject.NULL
+            val sorted = settle.sorted()
+            fun settlePct(p: Double): Any = if (sorted.isNotEmpty())
+                sorted[(ceil(sorted.size*p).toInt()-1).coerceIn(sorted.indices)] else JSONObject.NULL
+            assertion()
+            phases.put(name, JSONObject().put("keys",keys.size).put("rapid",rapid).put("elapsedMs",elapsed)
+                .put("inputIdleP50Ms",settlePct(.5)).put("inputIdleP95Ms",settlePct(.95))
+                .put("frameCount",frames.size).put("p50Ms",pct(.5)).put("p95Ms",pct(.95)).put("p99Ms",pct(.99))
+                .put("over16_67",if (frames.size >= 10) frames.count { it > 16_666_667L } else JSONObject.NULL)
+                .put("before",before).put("after",memory()).put("focused",JSONArray(focusedLabels())))
+            // Save each completed phase; a future failure must not erase prior evidence.
+            report(label, JSONObject().put("phases",phases).put("peakMemory",peak.snapshot()).put("complete",false))
+        }
+        fun navigate(screen: Screen, title: String) {
+            val t = now()
+            instrumentation.runOnMainSync { requireNotNull(navRef.get()).navigate(screen.route) { launchSingleTop = true } }
+            compose.waitUntil(90_000) { route.get() == screen.route }
+            visible(title)
+            phases.put("open-" + screen.route, JSONObject().put("visibleMs",now()-t).put("memory",memory()))
+        }
+        try {
+            ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).use { scenario ->
+                val start = now()
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        NuvioTheme {
+                            val nav = rememberNavController()
+                            NuvioNavHost(nav, startDestination = Screen.Home.route)
+                            val entry by nav.currentBackStackEntryAsState()
+                            SideEffect { navRef.set(nav); route.set(entry?.destination?.route.orEmpty()) }
+                        }
+                    }
+                }
+                compose.waitUntil(90_000) { route.get() == Screen.Home.route }
+                visible("Perf Movie 01-01")
+                phases.put("home-start", JSONObject().put("visibleMs",now()-start).put("memory",memory()))
+                focus("Perf Movie 01-01")
+                phase("home-horizontal", List(18) { KeyEvent.KEYCODE_DPAD_RIGHT }, false) {
+                    val labels = focusedLabels()
+                    assertTrue("Home did not navigate catalogue: $labels", labels.any {
+                        Regex("Perf Movie 01-(\\d{2})").find(it)?.groupValues?.get(1)?.toIntOrNull()?.let { n -> n >= 9 } == true
+                    })
+                }
+                phase("home-rapid", List(10) { KeyEvent.KEYCODE_DPAD_LEFT }, true) {
+                    val labels = focusedLabels()
+                    assertTrue("Rapid Home navigation lost catalogue focus: $labels", labels.any { it.contains("Perf Movie 01-") })
+                }
+                phase("home-vertical", List(4) { KeyEvent.KEYCODE_DPAD_DOWN }, false) {
+                    val labels = focusedLabels()
+                    assertTrue("Home did not move to another catalogue: $labels", labels.any { Regex("Perf Movie 0[2-8]-").containsMatchIn(it) })
+                }
+                navigate(Screen.Settings, context.getString(com.nuvio.tv.R.string.appearance_title))
+                focus(context.getString(com.nuvio.tv.R.string.appearance_title))
+                val startRail = focusedLabels()
+                phase("settings-rail", List(5) { KeyEvent.KEYCODE_DPAD_DOWN }, false) {
+                    val labels = focusedLabels()
+                    assertTrue("Settings rail did not move: $labels", labels.isNotEmpty() && labels != startRail)
+                }
+                phase("settings-rapid", List(4) { KeyEvent.KEYCODE_DPAD_UP }, true) {
+                    assertTrue("Settings lost focus", focusedLabels().isNotEmpty())
+                }
+                navigate(Screen.LiveTv, "Perf Channel 000001")
+                focus("Perf Channel 000001")
+                phase("guide-rapid", List(25) { KeyEvent.KEYCODE_DPAD_DOWN }, true) {
+                    val labels = focusedLabels()
+                    assertTrue("Guide did not scroll: $labels", labels.any {
+                        Regex("Perf Channel (\\d{6})").find(it)?.groupValues?.get(1)?.toIntOrNull()?.let { n -> n >= 8 } == true
+                    })
+                }
+                navigate(Screen.Home, "Perf Movie 01-01")
+                report(label, JSONObject().put("phases",phases).put("peakMemory",peak.snapshot()).put("complete",true))
+            }
+        } finally { peak.close() }
+    }
+
 }

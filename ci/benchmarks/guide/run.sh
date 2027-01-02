@@ -39,23 +39,33 @@ run_one() {
   adb shell pm clear "$pkg"
   adb shell pm clear "${runner%%/*}"
   run_test() {
-    local method="$1" result="$2"
+    local method="$1" result="$2" test_rc=0
     adb shell am force-stop "$pkg"
     timeout --kill-after=10s 1300s "$ANDROID_HOME/platform-tools/adb" shell am instrument -w -r -e class "$testclass#$method" \
       -e guidePerfBase http://10.0.2.2:8765 -e guidePerfChannels "$count" \
       -e guidePerfMapped "$mapped" -e guidePerfGroupSize "$group_size" \
-      -e guidePerfLabel "$result" "$runner" | tee "$out/$label/$result.log"
-    grep -Eq '^OK \(1 test\)' "$out/$label/$result.log"
+      -e guidePerfLabel "$result" "$runner" | tee "$out/$label/$result.log" || test_rc=$?
+    if [[ "$method" == wholeAppNavigation ]]; then
+      for phase in home-horizontal home-rapid home-vertical settings-rail settings-rapid guide-rapid; do
+        adb pull "/sdcard/Android/data/$pkg/files/guide-perf-$result-$phase-gfxinfo.txt" "$out/$label/$result-$phase-gfxinfo.txt" || true
+      done
+    fi
     path="/sdcard/Android/data/$pkg/files/guide-perf-$result.json"
-    adb pull "$path" "$out/$label/$result.json"
+    adb pull "$path" "$out/$label/$result.json" || true
+    [[ "$test_rc" == 0 ]]
+    grep -Eq '^OK \(1 test\)' "$out/$label/$result.log"
+    test -s "$out/$label/$result.json"
     python3 -m json.tool "$out/$label/$result.json"
+    if [[ "$method" == wholeAppNavigation ]]; then
+      python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["complete"]' "$out/$label/$result.json"
+    fi
     if [[ "$method" == cachedGuideNavigation ]]; then
       adb pull "/sdcard/Android/data/$pkg/files/guide-perf-$result-gfxinfo.txt" "$out/$label/$result-gfxinfo.txt" || true
     fi
   }
   run_test seedFixture seed
   for i in 1 2 3; do
-    run_test cachedGuideNavigation "cached-$i"
+    run_test wholeAppNavigation "app-$i"
   done
   # Separate traced pass: never include its timings in the three measured iterations.
   if [[ "${GUIDE_CAPTURE_TRACE:-false}" == true ]] && adb shell command -v perfetto >/dev/null 2>&1; then
