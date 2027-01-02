@@ -37,7 +37,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
       - name: Verify fixture generator
         run: |
           cd ci/benchmarks/guide
@@ -58,6 +57,17 @@ jobs:
           else
             echo '::warning::KVM device absent; emulator runner will detect whether software emulation is available.'
           fi
+      - name: Restore Gradle dependency and task caches
+        id: gradle-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/build-cache-1
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:
           BASE_SHA: ${{ inputs.baseline_sha }}
@@ -95,6 +105,16 @@ jobs:
           fi
           build "$GITHUB_WORKSPACE"
           ./gradlew --stop
+      - name: Save Gradle caches before emulator testing
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/build-cache-1
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
       - name: Generate fixture and serve locally
         env:
           SIZE: ${{ inputs.fixture_size }}
@@ -111,20 +131,8 @@ jobs:
           python3 -m http.server 8765 --bind 127.0.0.1 --directory "$fixture" > out/fixture-server.log 2>&1 &
           echo "GUIDE_FIXTURE_DIR=$fixture" >> "$GITHUB_ENV"
           curl --fail --retry 5 --retry-connrefused http://127.0.0.1:8765/manifest.json
-      - name: Measure constrained Android TV emulator
-        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
-        with:
-          api-level: 30
-          target: android-tv
-          arch: x86
-          profile: tv_1080p
-          cores: 2
-          ram-size: 2048M
-          heap-size: 256M
-          disk-size: 4096M
-          disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -prop qemu.dalvik.vm.heapsize=256m
-          script: bash ci/benchmarks/guide/run.sh out
+      - name: Measure verified constrained Android TV emulator
+        run: bash ci/benchmarks/guide/start-emulator.sh out
       - name: Summarise verified measurements
         run: |
           python3 ci/benchmarks/guide/summarize.py out | tee out/summary.md

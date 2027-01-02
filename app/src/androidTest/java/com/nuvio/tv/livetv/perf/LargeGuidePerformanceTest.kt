@@ -128,7 +128,7 @@ class LargeGuidePerformanceTest {
             prefs.updateSettings { it.copy(showPreview = false, resumeLastInPreview = false,
                 autoPlayLastChannel = false, keepLiveOnHome = false, previewHomeChannels = false,
                 showAllChannelsGroup = true, groupDuplicateChannels = false,
-                openLiveTvTab = "guide", browseByChannelName = true) }
+                openLiveTvTab = "guide", browseByChannelName = true, modernInterface = true) }
         }
         repo.ensureLoaded()
         val start = now()

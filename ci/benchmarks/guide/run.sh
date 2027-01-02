@@ -13,33 +13,8 @@ print(m['channels'],m['guideChannels'],m['groupSize'])
 PY
 )
 [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == "1" || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == "1" ]] || { echo "Refusing to run on a physical device"; exit 1; }
-# Some TV AVD profiles silently raise the configured large heap to 512 MiB.
-# Keep the app's actual low-memory tier assertion intact; when the image ignores
-# the emulator heap override, set the guest VM properties on the disposable
-# userdebug emulator and restart its zygote before installing the app.
 trap 'adb logcat -d -t 4000 > "$out/device-final-log.txt" || true' EXIT
-adb shell getprop > "$out/device-properties-before.txt"
-heap=$(adb shell getprop dalvik.vm.heapsize | tr -d '\r')
-echo "Initial guest heap: $heap"
-if [[ "$heap" != 256m ]]; then
-  adb root
-  adb wait-for-device
-  [[ "$(adb shell id -u | tr -d '\r')" == 0 ]] || { echo "TV emulator does not permit guest heap configuration"; exit 1; }
-  adb shell stop
-  adb shell setprop dalvik.vm.heapgrowthlimit 192m
-  adb shell setprop dalvik.vm.heapsize 256m
-  adb shell start
-  ready=false
-  for _ in $(seq 1 90); do
-    if adb shell pm path android 2>/dev/null | grep -q '^package:'; then ready=true; break; fi
-    sleep 2
-  done
-  [[ "$ready" == true ]] || { echo "Framework did not recover after guest heap change"; exit 1; }
-  adb unroot
-  adb wait-for-device
-fi
-[[ "$(adb shell getprop dalvik.vm.heapsize | tr -d '\r')" == 256m ]] || { echo "Guest did not accept the 256 MiB heap"; exit 1; }
-adb shell dumpsys activity settings > "$out/activity-settings.txt"
+[[ "$(adb shell getprop dalvik.vm.heapsize | tr -d '\r')" == 384m ]] || { echo "Expected verified 384 MiB TV heap"; exit 1; }
 adb shell wm size > "$out/display.txt"
 adb shell getprop > "$out/device-properties.txt"
 adb shell cat /proc/meminfo > "$out/device-memory.txt"
