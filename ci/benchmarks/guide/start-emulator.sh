@@ -1,6 +1,6 @@
+sed: -e expression #1, char 42: unknown option to `s'
 #!/usr/bin/env bash
-# Verified configuration: API36 x86_64 TV, 1536 MiB configured RAM,
-# 384 MiB real large heap; preflight run 53227027174.
+# Separate older Android TV API28 x86 image, same 1024 MiB and 384 MiB heap assertions.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 out=$(realpath "${1:?output directory}")
@@ -8,9 +8,10 @@ mkdir -p "$out"
 export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
 mkdir -p "$ANDROID_AVD_HOME"
 sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
-image="system-images;android-36;android-tv;x86_64"
+image="system-images;android-28;android-tv;x86"
 "$sdk/sdkmanager" --install "platform-tools" "$image" --channel=0
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+timeout -k 3s 20s adb start-server
 echo no | "$sdk/avdmanager" create avd --force -n guide_perf --package "$image" --device tv_1080p
 # vm.heapSize (not hw.heapSize) is the emulator's integer-MiB property.
 python3 - <<'PY'
@@ -22,19 +23,53 @@ lines=[line for line in p.read_text().splitlines() if line.split('=',1)[0] not i
 p.write_text('\n'.join(lines+[f'{k}={v}' for k,v in values.items()])+'\n')
 PY
 cp "$ANDROID_AVD_HOME/guide_perf.avd/config.ini" "$out/avd-config.txt"
-"$ANDROID_HOME/emulator/emulator" -port 5554 -avd guide_perf -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim >"$out/emulator.log" 2>&1 &
+"$ANDROID_HOME/emulator/emulator" -port 5554 -avd guide_perf -no-window -gpu swiftshader -no-snapshot -noaudio -no-boot-anim >"$out/emulator.log" 2>&1 &
 emulator_pid=$!
-trap 'adb emu kill || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
-timeout 150 adb wait-for-device
+# A boot_completed flag is not enough: the device can briefly drop off ADB
+# during the launcher/package startup. Require consecutive usable shell reads
+# before running any assertion or installing an APK. Bound diagnostics as well.
+export ANDROID_SERIAL=emulator-5554
+cleanup() {
+  status=$?
+  trap - EXIT
+  if (( status != 0 )); then
+    printf 'Exit %s; emulator PID %s\n' "$status" "$emulator_pid" >> "$out/emulator-diagnostics.txt"
+    ps -o pid,stat,rss,etime,cmd -p "$emulator_pid" >> "$out/emulator-diagnostics.txt" 2>&1 || true
+    timeout -k 5s 15s adb devices -l >> "$out/emulator-diagnostics.txt" 2>&1 || true
+    timeout -k 5s 15s adb logcat -d -t 3000 > "$out/device-final-log.txt" 2>&1 || true
+  fi
+  timeout -k 5s 15s adb emu kill || true
+  kill "$emulator_pid" 2>/dev/null || true
+  exit "$status"
+}
+trap cleanup EXIT
 ready=false
-for _ in $(seq 1 90); do
-  if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then ready=true; break; fi
-  sleep 2
+stable=0
+for attempt in $(seq 1 100); do
+  if ! kill -0 "$emulator_pid" 2>/dev/null; then
+    echo "Emulator exited before becoming stable"; exit 1
+  fi
+  if [[ "$(timeout -k 2s 8s adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]] &&
+     timeout -k 2s 10s adb shell getprop > "$out/device-properties.tmp" 2>>"$out/adb-readiness.log" &&
+     timeout -k 2s 10s adb shell cat /proc/meminfo > "$out/device-memory.tmp" 2>>"$out/adb-readiness.log" &&
+     grep -q '^MemTotal:' "$out/device-memory.tmp"; then
+    stable=$((stable+1))
+    echo "Readiness attempt $attempt: $stable consecutive reads" >> "$out/adb-readiness.log"
+    if (( stable >= 3 )); then
+      mv "$out/device-properties.tmp" "$out/device-properties.txt"
+      mv "$out/device-memory.tmp" "$out/device-memory.txt"
+      ready=true
+      break
+    fi
+  else
+    stable=0
+    echo "Readiness attempt $attempt: transient ADB unavailability" >> "$out/adb-readiness.log"
+  fi
+  sleep 3
 done
-[[ "$ready" == true ]] || { echo "TV emulator did not boot"; exit 1; }
-adb shell getprop > "$out/device-properties.txt"
-adb shell cat /proc/meminfo > "$out/device-memory.txt"
-echo "Guest heap: $(adb shell getprop dalvik.vm.heapsize)"
+[[ "$ready" == true ]] || { echo "TV emulator did not remain stable"; exit 1; }
+[[ "$(timeout -k 2s 10s adb shell getprop ro.build.version.sdk | tr -d '\r')" == 28 ]] || { echo "Expected API28"; exit 1; }
+echo "Guest heap: $(timeout -k 2s 10s adb shell getprop dalvik.vm.heapsize)"
 grep MemTotal "$out/device-memory.txt"
 python3 - "$out/device-memory.txt" "${GUIDE_RAM_MIB:-1536}" <<'PY'
 import sys

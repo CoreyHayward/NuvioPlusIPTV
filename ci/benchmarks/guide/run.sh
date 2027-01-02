@@ -12,8 +12,9 @@ m=json.load(open(sys.argv[1]))
 print(m['channels'],m['guideChannels'],m['groupSize'])
 PY
 )
+adb() { timeout --kill-after=10s 300s "$ANDROID_HOME/platform-tools/adb" "$@"; }
 [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == "1" || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == "1" ]] || { echo "Refusing to run on a physical device"; exit 1; }
-trap 'adb logcat -d -t 4000 > "$out/device-final-log.txt" || true' EXIT
+trap 'timeout -k 5s 20s "$ANDROID_HOME/platform-tools/adb" logcat -d -t 4000 > "$out/device-final-log.txt" || true' EXIT
 [[ "$(adb shell getprop dalvik.vm.heapsize | tr -d '\r')" == 384m ]] || { echo "Expected verified 384 MiB TV heap"; exit 1; }
 adb shell wm size > "$out/display.txt"
 adb shell getprop > "$out/device-properties.txt"
@@ -40,7 +41,7 @@ run_one() {
   run_test() {
     local method="$1" result="$2"
     adb shell am force-stop "$pkg"
-    adb shell am instrument -w -r -e class "$testclass#$method" \
+    timeout --kill-after=10s 1300s "$ANDROID_HOME/platform-tools/adb" shell am instrument -w -r -e class "$testclass#$method" \
       -e guidePerfBase http://10.0.2.2:8765 -e guidePerfChannels "$count" \
       -e guidePerfMapped "$mapped" -e guidePerfGroupSize "$group_size" \
       -e guidePerfLabel "$result" "$runner" | tee "$out/$label/$result.log"
@@ -71,6 +72,6 @@ run_one() {
   fi
   adb logcat -d -t 2500 > "$out/$label/device-log.txt"
 }
-# Baseline first, then candidate on the identical booted emulator and fixture.
-if [[ -n "${GUIDE_BASE_WORKTREE:-}" ]]; then run_one "$GUIDE_BASE_WORKTREE" baseline; fi
+# Candidate first so a possible baseline LMK cannot block candidate measurements.
 run_one "$root" candidate
+if [[ -n "${GUIDE_BASE_WORKTREE:-}" ]]; then run_one "$GUIDE_BASE_WORKTREE" baseline; fi
