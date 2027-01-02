@@ -6,6 +6,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nuvio.tv.R
 import com.nuvio.tv.core.util.withAppLocale
+import com.nuvio.tv.livetv.data.channelIndex
+import com.nuvio.tv.livetv.data.channelKeys
+import com.nuvio.tv.livetv.data.channelByKey
 import com.nuvio.tv.livetv.data.CatchupUrlBuilder
 import com.nuvio.tv.livetv.data.archiveCovers
 import com.nuvio.tv.livetv.data.LiveTvPreferences
@@ -127,7 +130,7 @@ data class LiveTvUiState(
     /** The group to switch to for [channel], or null when its row is showing already (its own, or the one it is folded into). */
     internal fun groupToReach(channel: LiveChannel): String? {
         val row = rowKey(channel.key)
-        return if (channels.any { it.key == row }) null else groupFor(channel)
+        return if (channels.channelIndex(row)>=0) null else groupFor(channel)
     }
 
     /** The group to switch to so [channel] is in the list. */
@@ -739,7 +742,7 @@ class LiveTvViewModel @Inject constructor(
         session.currentGroupId.value = ChannelGroup.SEARCH
         if (words.length >= 2) searchShowsJob = viewModelScope.launch(Dispatchers.Default) {
             try {
-                val keys = uiState.value.allVisibleChannels.map { it.key }
+                val keys = uiState.value.allVisibleChannels.channelKeys()
                 val found = searchUpcomingGuide(words, keys, System.currentTimeMillis(), GUIDE_SEARCH_SHOWS_AHEAD_MS)
                 if (searchQuery.value.trim() == words) searchShowKeys.value = found.keys
             } finally {
@@ -2683,9 +2686,9 @@ class LiveTvViewModel @Inject constructor(
         val channels = withTimeoutOrNull(waitForChannelsMs) {
             repository.channels.first { it.isNotEmpty() }
         } ?: return null
-        val source = channels.firstOrNull { it.key == key } ?: return null
+        val source = channels.channelByKey(key) ?: return null
         if (!consumeOnMiss && !repository.startupChannelIsCurrent(source)) return null
-        val channel = displayChannels.value.firstOrNull { it.key == key } ?: source
+        val channel = displayChannels.value.channelByKey(key) ?: source
         if (!lastChannelAllowed(channel, profile, fullscreen = true)) return null
         session.autoPlayedForOpen = open
         if (skipCrashed(key)) return null
@@ -2868,6 +2871,7 @@ internal fun prepareGuideLists(
     placementSources: List<LiveChannel> = channels,
     placementCoverage: Map<String, Boolean> = emptyMap(),
 ): GuideLists {
+    prepareIndexedGuideLists(channels,user,s,stations,context,placementSources,placementCoverage)?.let { return it }
     val visibility = liveTvChannelVisibility(channels, user, s)
     val notHidden = visibility.notHidden
     val shown = visibility.shown
@@ -3127,7 +3131,7 @@ internal fun zapTarget(
     if (list.isEmpty()) return null
     fun spot(channels: List<LiveChannel>, k: String?): Int {
         if (k == null) return -1
-        val found = channels.indexOfFirst { it.key == k }
+        val found = channels.channelIndex(k)
         // Playing from one spot, zapping in another spot's group: start from that channel's spot here.
         return if (found >= 0) found else channels.indexOfFirst { ChannelPlacement.baseKeyOf(it.key) == ChannelPlacement.baseKeyOf(k) }
     }

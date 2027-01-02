@@ -15,6 +15,10 @@ def read_case(path):
         assert run["lowRamTier"] and run["scroll"]["frames"] >= 10
         assert run["furthestVisibleChannel"] >= 12
         assert len(run["groupSwitches"]) == 5
+        assert run["sustainedMs"] > 0
+        is_candidate=path.name=="candidate"
+        assert (run["repoBackend"]=="IndexedCatalogueRows")==is_candidate
+        assert (run["guideBackend"]=="IndexedCatalogueRows")==is_candidate
     median = statistics.median
     return identity, {
         "Import + EPG match (ms; one seed run)": seed["importAndMatchMs"],
@@ -31,6 +35,9 @@ def read_case(path):
         "Frames >16.67ms (%)": median(100*r["scroll"]["over16_67Ms"]/r["scroll"]["frames"] for r in runs),
         "Peak sampled Java heap (MiB)": max(r["peakMemory"]["peakSampledHeapKb"] for r in runs)/1024,
         "Peak sampled process PSS (MiB)": max(r["peakMemory"]["peakSampledPssKb"] for r in runs)/1024,
+        "Sustained group/favorites/search journey (ms)": median(r["sustainedMs"] for r in runs),
+        "PSS after sustained journey (MiB)": median(r["memoryAfterSustained"]["pssKb"] for r in runs)/1024,
+        "Java heap after sustained journey (MiB)": median(r["memoryAfterSustained"]["heapUsedKb"] for r in runs)/1024,
         "Peak import PSS (MiB)": seed["peakMemory"]["peakSampledPssKb"]/1024,
     }
 
@@ -43,6 +50,7 @@ def main():
     if (a.directory/"baseline").exists():
         base_identity,baseline=read_case(a.directory/"baseline")
         assert identity==base_identity
+        assert (a.directory/"baseline/instrumentation-sha256.txt").read_text()==(a.directory/"candidate/instrumentation-sha256.txt").read_text()
     lines=["# Large IPTV guide benchmark", "", f"Fixture: {identity[0]:,} channels, {identity[1]:,} EPG matches, {identity[2]} channels/group.", "",
            "Emulator/unminified instrumented build: relative engineering measurements, not Firestick FPS or a release performance claim.",
            "Three cached process restarts, median of measured results; peak memory is sampled, seed import is a single observation.", ""]

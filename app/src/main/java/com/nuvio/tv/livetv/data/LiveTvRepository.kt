@@ -1213,6 +1213,23 @@ class LiveTvRepository @Inject constructor(
     // ---------------------------------------------------------------- saved channel list
 
     private val savedChannelsFile get() = File(baseDir, "channels_cache3.bin")
+    // Isolated experiment: only one saved generation can own a disk descriptor per app
+    // process. A later rebuild uses the old eager path; the original immutable inode
+    // stays valid for any old UI list until the process ends.
+    private val diskCatalogueDir get() = File(baseDir, "channel-index-experiment")
+    @Volatile private var startupDiskCatalogue: IndexedSavedCatalogue? = null
+
+    private fun buildDiskCatalogue() {
+        if (!com.nuvio.tv.ui.screens.settings.MemoryBudget.isLowRamTier) return
+        IndexedSavedCatalogue.open(savedChannelsFile,diskCatalogueDir)?.use { saved ->
+            // The index holds only private metadata. Retain the active descriptor's index too.
+            diskCatalogueDir.listFiles()?.filter { it.extension=="sqlite" &&
+                it!=saved.sidecar && it!=startupDiskCatalogue?.sidecar }?.forEach { it.delete() }
+        }
+    }
+
+    internal fun usingIndexedChannelCatalogue(): Boolean = _channels.value is IndexedCatalogueRows
+
 
     internal fun indexedSavedGroup(groupId: String, generation: String? = null): SavedChannelIndex.Group? =
         SavedChannelIndex.readGroup(savedChannelsFile, groupId, generation)
@@ -1281,6 +1298,32 @@ class LiveTvRepository @Inject constructor(
                 }
                 val table = Array(input.readInt()) { input.readUTF() }
                 val count = input.readInt()
+                // Only a validated exact-generation sidecar can take this path. On first
+                // import/upgrade/complex refresh keep the existing reader; index construction
+                // is off the UI thread, and a broken/missing index is an ordinary cache miss.
+                if (!outdated && startupDiskCatalogue == null && count >= 10_000 &&
+                    com.nuvio.tv.ui.screens.settings.MemoryBudget.isLowRamTier) {
+                    val indexed=IndexedSavedCatalogue.open(file,diskCatalogueDir,expected,buildWhenMissing=false)
+                    if (indexed!=null) {
+                        val liveIds=livePlaylists.mapTo(HashSet()) { it.id }
+                        try {
+                            if (indexed.size==count && indexed.sources().all { it in liveIds } && indexed.hasUniqueKeys()) {
+                                val rows=IndexedCatalogueRows.raw(indexed).also { it.prime() }
+                                embeddedEpgUrls.clear()
+                                embeddedEpgUrls.putAll(epg.filterKeys { it in liveIds })
+                                loadGroupOrder()
+                                _channels.value=rows
+                                startupDiskCatalogue=indexed
+                                builtSegments=segmentsOf(stored)
+                                LIVE_REPORT.add("Experiment: indexed saved channels ($count rows, bounded decoded records)")
+                                return@withContext true
+                            } else indexed.close()
+                        } catch (failure: Exception) {
+                            indexed.close()
+                            Log.w(TAG,"Indexed saved channels unavailable, using original reader",failure)
+                        }
+                    }
+                }
                 val list = ArrayList<LiveChannel>(count)
                 // Channels from a playlist that's turned off (a list saved while one was being
                 // switched off): left out, and the saved copy is put right.
@@ -1315,6 +1358,14 @@ class LiveTvRepository @Inject constructor(
                 loadGroupOrder()
                 _channels.value = list
                 builtSegments = segmentsOf(stored)
+                if (count >= 10_000 && com.nuvio.tv.ui.screens.settings.MemoryBudget.isLowRamTier) {
+                    // Upgrade/missing-sidecar fallback. Wait for the initial guide load;
+                    // the active eager snapshot remains authoritative until next process.
+                    scope.launch(Dispatchers.IO) {
+                        delay(15_000)
+                        mutex.withLock { if (startupDiskCatalogue == null) buildDiskCatalogue() }
+                    }
+                }
                 true
             }
         }.getOrElse {
@@ -1336,7 +1387,9 @@ class LiveTvRepository @Inject constructor(
     internal suspend fun startupChannelIsCurrent(channel: LiveChannel): Boolean = withContext(Dispatchers.IO) {
         val source = prefs.currentPlaylists().firstOrNull { it.id == channel.sourceId && it.liveEnabled }
             ?: return@withContext false
-        builtSegments[source.id] == playlistSegment(source) && _channels.value.any { it === channel }
+        val current = _channels.value
+        builtSegments[source.id] == playlistSegment(source) &&
+            (if (current is IndexedCatalogueRows) current.lookup(channel.key) == channel else current.any { it === channel })
     }
 
     /** Splits a fingerprint into each playlist's part, by playlist id. */
@@ -1373,7 +1426,16 @@ class LiveTvRepository @Inject constructor(
                 }
                 groupIndex.write(out)
             }
-            if (!tmp.renameTo(savedChannelsFile)) { tmp.copyTo(savedChannelsFile, overwrite = true); tmp.delete() }
+            if (!tmp.renameTo(savedChannelsFile)) {
+                if (startupDiskCatalogue != null) {
+                    tmp.delete()
+                    error("Cannot safely replace an indexed lineup in use")
+                }
+                tmp.copyTo(savedChannelsFile, overwrite = true); tmp.delete()
+            }
+            if (list.size>=10_000 && com.nuvio.tv.ui.screens.settings.MemoryBudget.isLowRamTier) {
+                withContext(Dispatchers.IO) { buildDiskCatalogue() }
+            }
         }.onFailure { Log.w(TAG, "Couldn't save the channel list", it) }
     }
 
@@ -1529,8 +1591,8 @@ class LiveTvRepository @Inject constructor(
         val chans = _channels.value
         val mapped = mappedGuideKeys()
         liveGuideKeysCache?.let { (c, m, live) -> if (c === chans && m === mapped) return live }
-        val live = HashSet<String>(mapped.size)
-        for (channel in chans) if (channel.key in mapped) live += channel.key
+        val live = if (chans is IndexedCatalogueRows && chans.isFullCatalogue) chans.catalogue.intersectKeys(mapped)
+            else HashSet<String>(mapped.size).apply { for (channel in chans) if(channel.key in mapped) add(channel.key) }
         if (!PlaybackMemory.compact.value) liveGuideKeysCache = Triple(chans, mapped, live)
         return live
     }
@@ -2896,9 +2958,11 @@ class LiveTvRepository @Inject constructor(
 
     /** The channels' tvg-shifts as the fingerprint sees them (null when no channel has one: older stamps stay valid). */
     private fun tvgShiftStamp(): String? {
+        val channels=_channels.value
+        if (channels is IndexedCatalogueRows && channels.isFullCatalogue) return channels.catalogue.tvgShiftStamp
         var h = 0L
         var any = false
-        for (c in _channels.value) if (c.tvgShiftMinutes != 0) { any = true; h = h * 31 + c.key.hashCode() * 7L + c.tvgShiftMinutes }
+        for (c in channels) if (c.tvgShiftMinutes != 0) { any = true; h = h * 31 + c.key.hashCode() * 7L + c.tvgShiftMinutes }
         return if (any) h.toString() else null
     }
 
@@ -2912,10 +2976,13 @@ class LiveTvRepository @Inject constructor(
         val overrides = prefs.userState.first().epgOverrides
         val noNameMatch = nameMatchOff()
         val playlists = JSONObject()
-        _channels.value.groupBy { it.sourceId }.forEach { (id, list) ->
+        val channels=_channels.value
+        val signatures=if(channels is IndexedCatalogueRows && channels.isFullCatalogue) channels.catalogue.sourceSignatures()
+            else channels.groupBy { it.sourceId }.mapValues { (_,list) -> guideChannelSignature(list) }
+        signatures.forEach { (id, signature) ->
             // Guides switched off for this playlist go with it (a playlist taken away takes its switches along).
             val off = targets.filter { !guideFor(it.fileId, id) }.map { it.fileId }.sorted()
-            playlists.put(id, guideChannelSignature(list) + (if (off.isEmpty()) "" else "|off=" + off.joinToString(",")) +
+            playlists.put(id, signature + (if (off.isEmpty()) "" else "|off=" + off.joinToString(",")) +
                 (if (id in noNameMatch) "|nm=off" else ""))
         }
         return JSONObject()

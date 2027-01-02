@@ -1,7 +1,7 @@
-name: Disk-backed catalogue storage performance (isolated)
+name: Disk-backed cached guide end-to-end (isolated)
 on:
   push:
-    branches: [experiments/tv-disk-backed-catalogue]
+    branches: [experiments/tv-indexed-catalogue-ui]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -72,7 +72,7 @@ jobs:
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:
-          BASE_SHA: ""
+          BASE_SHA: a320e4c6ee332a1810fe64d1d39c7baebdf18b62
         run: |
           set -euo pipefail
           # The benchmark is self-contained. Existing upstream AndroidTest sources
@@ -92,7 +92,9 @@ jobs:
             trap restore_sources EXIT
             mkdir -p "$(dirname "$test_src/$bench")"
             cp "$backup/original/$bench" "$test_src/$bench"
-            cp "$backup/original/com/nuvio/tv/livetv/perf/DiskCataloguePerformanceTest.kt" "$(dirname "$test_src/$bench")/"
+            if [[ -f "$backup/original/com/nuvio/tv/livetv/perf/DiskCataloguePerformanceTest.kt" ]]; then
+              cp "$backup/original/com/nuvio/tv/livetv/perf/DiskCataloguePerformanceTest.kt" "$(dirname "$test_src/$bench")/"
+            fi
             chmod +x gradlew
             ./gradlew :app:assembleFullDebug :app:assembleFullDebugAndroidTest -PprCi=true -Pdebuggable=true --build-cache --stacktrace
           )
@@ -103,6 +105,9 @@ jobs:
             test ! -e "$base"
             git worktree add --detach "$base" "$BASE_SHA"
             test -f "$base/app/src/androidTest/java/com/nuvio/tv/livetv/perf/LargeGuidePerformanceTest.kt"
+            bench=app/src/androidTest/java/com/nuvio/tv/livetv/perf/LargeGuidePerformanceTest.kt
+            cp "$GITHUB_WORKSPACE/$bench" "$base/$bench"
+            cmp "$GITHUB_WORKSPACE/$bench" "$base/$bench"
             build "$base"
             echo "GUIDE_BASE_WORKTREE=$base" >> "$GITHUB_ENV"
           fi
@@ -138,12 +143,12 @@ jobs:
         run: bash ci/benchmarks/guide/start-emulator.sh out
       - name: Summarise verified measurements
         run: |
-          python3 ci/benchmarks/guide/summarize-catalogue.py out | tee out/summary.md
+          python3 ci/benchmarks/guide/summarize.py out | tee out/summary.md
           cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: indexed-catalogue-storage-results
+          name: indexed-guide-ui-results
           path: out/
           if-no-files-found: warn
           retention-days: 14

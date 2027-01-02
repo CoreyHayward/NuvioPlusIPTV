@@ -5,6 +5,13 @@ import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.nuvio.tv.livetv.data.IndexedSavedCatalogue
+import com.nuvio.tv.livetv.data.IndexedCatalogueRows
+import com.nuvio.tv.livetv.data.guideChannelSignature
+import com.nuvio.tv.livetv.model.ChannelGroup
+import com.nuvio.tv.livetv.model.LiveUserState
+import com.nuvio.tv.livetv.model.LiveTvSettings
+import com.nuvio.tv.livetv.ui.prepareGuideLists
+import com.nuvio.tv.livetv.ui.prepareIndexedGuideLists
 import com.nuvio.tv.livetv.data.SavedRecords
 import com.nuvio.tv.livetv.data.SavedChannelIndex
 import com.nuvio.tv.livetv.data.CHANNELS_CACHE_VERSION
@@ -135,6 +142,43 @@ class DiskCataloguePerformanceTest {
                 assertNotEquals(it.generation,fresh.generation); assertEquals(1,fresh.size); assertNull(fresh.find(one.key))
                 assertEquals(rows,it.page(null,ChannelSort.PLAYLIST,0,20).rows)
             }
+        }
+        // Actual indexed Guide selection parity on a unique lineup, not just DB query results.
+        val unique=rows.distinctBy { it.key }
+        save(file,unique)
+        checkNotNull(IndexedSavedCatalogue.open(file,indexes)).use { indexed ->
+            val raw=IndexedCatalogueRows.raw(indexed)
+            assertEquals(guideChannelSignature(unique),indexed.guideSignature)
+            assertEquals(unique.groupBy { it.sourceId }.mapValues { (_,v)->guideChannelSignature(v) },indexed.sourceSignatures())
+            assertEquals(unique,raw.toList())
+            assertEquals(unique.map { it.key },raw.metadataKeys())
+            val user=LiveUserState(favorites=listOf(unique[3].key,unique[0].key),recent=listOf(unique[2].key,unique[1].key))
+            for(sort in ChannelSort.entries) for(groupSort in listOf("custom","playlist","name")) for(showAll in listOf(true,false)) {
+                val settings=LiveTvSettings(channelSort=sort,groupSort=groupSort,showAllChannelsGroup=showAll,groupDuplicateChannels=false)
+                val legacy=prepareGuideLists(unique,user,settings)
+                val fast=checkNotNull(prepareIndexedGuideLists(raw,user,settings,null,null,raw,emptyMap()))
+                for(id in listOf(null,ChannelGroup.ALL,ChannelGroup.FAVORITES,ChannelGroup.RECENT,ChannelGroup.SEARCH,"g","h","missing")) {
+                    val query=if(id==ChannelGroup.SEARCH) "channel" else ""
+                    val showKeys=setOf(unique[2].key)
+                    val a=legacy.select(id,query,true,false,showKeys)
+                    val b=fast.select(id,query,true,false,showKeys)
+                    assertEquals(a.groups,b.groups)
+                    assertEquals(a.selectedGroupId,b.selectedGroupId)
+                    assertEquals(a.channels,b.channels.toList())
+                    assertEquals(a.allVisibleChannels,b.allVisibleChannels.toList())
+                    assertEquals(a.defaultGroupId,b.defaultGroupId)
+                    assertEquals(a.orderableGroupIds,b.orderableGroupIds)
+                }
+            }
+            val settings=LiveTvSettings(groupDuplicateChannels=false)
+            // Unsupported settings must take the existing access/visibility policy.
+            assertNull(prepareIndexedGuideLists(raw,user.copy(hiddenChannels=setOf(unique[0].key)),settings,null,null,raw,emptyMap()))
+            assertNull(prepareIndexedGuideLists(raw,user,settings.copy(parentalPin="1234"),null,null,raw,emptyMap()))
+            assertNull(prepareIndexedGuideLists(raw,user,settings.copy(sequentialNumbers=true),null,null,raw,emptyMap()))
+            assertNull(prepareIndexedGuideLists(raw,user.copy(hiddenPlaylists=setOf("playlist")),settings,null,null,raw,emptyMap()))
+            assertNull(prepareIndexedGuideLists(raw,user.copy(groupOrder=listOf("h","g")),settings,null,null,raw,emptyMap()))
+            assertNull(prepareIndexedGuideLists(raw,user,settings,null,null,raw,mapOf("spot" to true)))
+            assertEquals(unique.size,raw.size)
         }
         // Old file without a complete trailer is a cache miss, not an exception.
         file.writeBytes(byteArrayOf(0,1,2)); assertNull(IndexedSavedCatalogue.open(file,indexes))

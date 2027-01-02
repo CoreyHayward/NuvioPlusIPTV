@@ -26,6 +26,8 @@ internal class IndexedSavedCatalogue private constructor(
     private val reader: SavedRecords,
     private val db: SQLiteDatabase,
     val sidecar: File,
+    val guideSignature: String,
+    val tvgShiftStamp: String?,
 ) : Closeable {
     val generation: String get() = reader.generation
     val fingerprint: String get() = reader.fingerprint
@@ -44,6 +46,76 @@ internal class IndexedSavedCatalogue private constructor(
     }
 
     private fun read(offset: Long): LiveChannel = hot[offset] ?: reader.at(offset).also { hot[offset] = it }
+
+    @Synchronized fun sources(): Set<String> = buildSet {
+        db.rawQuery("SELECT DISTINCT source_id FROM channel", null).use { cursor ->
+            while (cursor.moveToNext()) add(cursor.getString(0))
+        }
+    }
+
+    @Synchronized fun sourceSignatures(): Map<String,String> = buildMap {
+        db.rawQuery("SELECT source_id,signature FROM source_signature ORDER BY source_position",null).use { cur ->
+            while(cur.moveToNext()) put(cur.getString(0),cur.getString(1))
+        }
+    }
+
+    @Synchronized fun intersectKeys(wanted:Set<String>):Set<String> = buildSet {
+        if (wanted.isNotEmpty()) db.rawQuery("SELECT channel_key FROM channel",null).use { cur ->
+            while (cur.moveToNext()) cur.getString(0).let { if(it in wanted) add(it) }
+        }
+    }
+
+    @Synchronized fun orderedKeys(sort: ChannelSort):List<String> =
+        db.rawQuery("SELECT channel_key FROM channel ORDER BY ${order(sort)}",null).use { cur ->
+            List(cur.count) { check(cur.moveToNext()); cur.getString(0) }
+        }
+
+    /** The Guide's fast path only uses a simple, unambiguous raw lineup. */
+    private val uniqueKeys by lazy { synchronized(this) {
+        db.rawQuery("SELECT COUNT(DISTINCT channel_key)=COUNT(*) FROM channel", null)
+            .use { it.moveToFirst(); it.getInt(0) == 1 }
+    } }
+    fun hasUniqueKeys(): Boolean = uniqueKeys
+
+    @Synchronized internal fun offsetForKey(key: String, last: Boolean = false): Long? =
+        db.rawQuery("SELECT offset FROM channel WHERE channel_key=? ORDER BY ordinal ${if (last) "DESC" else "ASC"} LIMIT 1",
+            arrayOf(key)).use { if (it.moveToFirst()) it.getLong(0) else null }
+
+    /** Positions, not channel objects, are kept in a sorted immutable row view. */
+    @Synchronized internal fun offsets(groupId: String?, sort: ChannelSort): LongArray {
+        val where = if (groupId == null) "" else " WHERE group_id=?"
+        val filter = groupId?.let { arrayOf(it) } ?: emptyArray()
+        return db.rawQuery("SELECT offset FROM channel$where ORDER BY ${order(sort)}", filter).use { cursor ->
+            LongArray(cursor.count) { check(cursor.moveToNext()); cursor.getLong(0) }
+        }
+    }
+
+    @Synchronized internal fun searchOffsets(query: String, sort: ChannelSort, showKeys: Set<String>): LongArray {
+        val q = query.trim()
+        if (q.isEmpty()) return LongArray(0)
+        val result = LongArray(size)
+        var used = 0
+        val namedShowKeys = HashSet<String>()
+        val order = order(sort)
+        db.rawQuery("SELECT name,number,channel_key,offset FROM channel ORDER BY $order", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                if (cursor.getString(0).contains(q,ignoreCase=true) || cursor.getInt(1).toString()==q) {
+                    result[used++] = cursor.getLong(3)
+                    if (showKeys.isNotEmpty() && cursor.getString(2) in showKeys) namedShowKeys += cursor.getString(2)
+                }
+            }
+        }
+        if (showKeys.isNotEmpty()) db.rawQuery("SELECT channel_key,offset FROM channel ORDER BY $order", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val key=cursor.getString(0)
+                if (key in showKeys && key !in namedShowKeys) result[used++] = cursor.getLong(1)
+            }
+        }
+        return if (used == result.size) result else result.copyOf(used)
+    }
+
+    @Synchronized internal fun decodeWindow(offsets: LongArray, from: Int, to: Int): List<LiveChannel> =
+        List(to-from) { read(offsets[from+it]) }
 
     @Synchronized fun groups(): List<Group> {
         val out = ArrayList<Group>()
@@ -134,14 +206,14 @@ internal class IndexedSavedCatalogue private constructor(
 
     companion object {
         const val HOT_ROWS = 128
-        private const val SCHEMA_VERSION = 1
+        private const val SCHEMA_VERSION = 2
 
         /**
          * A missing/stale/corrupt index never changes the original saved cache. Return null and
          * use the legacy reader if validation or the rebuild fails. Caller controls lifecycle.
          * Generation-specific file names keep existing readers valid during an atomic refresh.
          */
-        @Synchronized fun open(file: File, directory: File, expectedFingerprint: String? = null): IndexedSavedCatalogue? {
+        @Synchronized fun open(file: File, directory: File, expectedFingerprint: String? = null, buildWhenMissing: Boolean = true): IndexedSavedCatalogue? {
             val reader = runCatching { SavedRecords(file) }.getOrNull() ?: return null
             try {
                 if (expectedFingerprint != null && reader.fingerprint != expectedFingerprint) {
@@ -151,6 +223,7 @@ internal class IndexedSavedCatalogue private constructor(
                 require(directory.isDirectory || directory.mkdirs())
                 val index = File(directory, "catalogue-$SCHEMA_VERSION-${reader.generation}.sqlite")
                 openValidated(reader, index)?.let { return it }
+                if (!buildWhenMissing) { reader.close(); return null }
                 build(reader, index)
                 return openValidated(reader, index) ?: error("New catalogue failed validation")
             } catch (error: Exception) {
@@ -163,11 +236,14 @@ internal class IndexedSavedCatalogue private constructor(
             if (!index.isFile) return null
             val db = runCatching { SQLiteDatabase.openDatabase(index.path, null, SQLiteDatabase.OPEN_READONLY) }.getOrNull() ?: return null
             try {
-                val ok = db.rawQuery("SELECT schema_version,generation,cache_length,record_count FROM metadata", null).use { cur ->
-                    cur.moveToFirst() && cur.getInt(0) == SCHEMA_VERSION && cur.getString(1) == reader.generation &&
-                        cur.getLong(2) == reader.length && cur.getInt(3) == reader.size && !cur.moveToNext()
+                val stamps = db.rawQuery("SELECT schema_version,generation,cache_length,record_count,guide_signature,tvg_shift FROM metadata", null).use { cur ->
+                    if (cur.moveToFirst() && cur.getInt(0)==SCHEMA_VERSION && cur.getString(1)==reader.generation &&
+                        cur.getLong(2)==reader.length && cur.getInt(3)==reader.size) {
+                        val value=cur.getString(4) to (if(cur.isNull(5)) null else cur.getString(5))
+                        if(!cur.moveToNext()) value else null
+                    } else null
                 }
-                if (ok) return IndexedSavedCatalogue(reader, db, index)
+                if (stamps!=null) return IndexedSavedCatalogue(reader,db,index,stamps.first,stamps.second)
             } catch (_: Exception) { /* Rebuild from original. */ }
             db.close()
             return null
@@ -178,8 +254,13 @@ internal class IndexedSavedCatalogue private constructor(
             try {
                 val db = SQLiteDatabase.openOrCreateDatabase(tmp, null)
                 try {
-                    db.execSQL("CREATE TABLE metadata(schema_version INTEGER NOT NULL,generation TEXT NOT NULL,cache_length INTEGER NOT NULL,record_count INTEGER NOT NULL)")
+                    db.execSQL("CREATE TABLE metadata(schema_version INTEGER NOT NULL,generation TEXT NOT NULL,cache_length INTEGER NOT NULL,record_count INTEGER NOT NULL,guide_signature TEXT NOT NULL,tvg_shift TEXT)")
                     db.execSQL("CREATE TABLE channel(ordinal INTEGER PRIMARY KEY,offset INTEGER NOT NULL,channel_key TEXT NOT NULL,source_id TEXT NOT NULL,group_id TEXT NOT NULL,group_title TEXT NOT NULL,name TEXT NOT NULL,number INTEGER NOT NULL,name_rank INTEGER NOT NULL)")
+                    db.execSQL("CREATE TABLE source_signature(source_position INTEGER PRIMARY KEY,source_id TEXT NOT NULL,signature TEXT NOT NULL)")
+                    val signature=GuideSignatureAccumulator()
+                    val sourceSignatures=LinkedHashMap<String,GuideSignatureAccumulator>()
+                    var anyShift=false
+                    var shiftHash=0L
                     // Sort only compact name keys, once. Do not populate the app-wide name cache.
                     val names = ArrayList<String>(reader.size)
                     val matchers = ChannelNameMatchers()
@@ -199,6 +280,12 @@ internal class IndexedSavedCatalogue private constructor(
                                 insert.bindLong(9, 0)
                                 insert.executeInsert()
                                 names += ChannelNameSort.uncachedKey(row.name, matchers)
+                                signature.add(row)
+                                sourceSignatures.getOrPut(row.sourceId){GuideSignatureAccumulator()}.add(row)
+                                if(row.tvgShiftMinutes!=0) {
+                                    anyShift=true
+                                    shiftHash=shiftHash*31+row.key.hashCode()*7L+row.tvgShiftMinutes
+                                }
                             }
                         }
                         val ranked = names.indices.sortedWith { a, b ->
@@ -216,7 +303,11 @@ internal class IndexedSavedCatalogue private constructor(
                         db.execSQL("CREATE INDEX channel_group_index ON channel(group_id,ordinal)")
                         db.execSQL("CREATE INDEX channel_group_name_index ON channel(group_id,name_rank,ordinal)")
                         db.execSQL("CREATE INDEX channel_group_number_index ON channel(group_id,number,ordinal)")
-                        db.execSQL("INSERT INTO metadata VALUES(?,?,?,?)", arrayOf(SCHEMA_VERSION,reader.generation,reader.length,reader.size))
+                        db.execSQL("INSERT INTO metadata VALUES(?,?,?,?,?,?)",arrayOf<Any?>(SCHEMA_VERSION,reader.generation,
+                            reader.length,reader.size,signature.value(),if(anyShift) shiftHash.toString() else null))
+                        sourceSignatures.entries.forEachIndexed { i,entry ->
+                            db.execSQL("INSERT INTO source_signature VALUES(?,?,?)",arrayOf<Any>(i,entry.key,entry.value.value()))
+                        }
                         db.setTransactionSuccessful()
                     } finally { db.endTransaction() }
                 } finally { db.close() }
@@ -236,8 +327,14 @@ internal class SavedRecords(file: File) : Closeable {
     private val stream = object : BufferedInputStream(Channels.newInputStream(input.channel), 64 * 1024) {
         fun offset(): Long = input.filePointer - (count - pos)
         fun seek(offset: Long) {
-            input.seek(offset)
-            pos = 0; count = 0; markpos = -1
+            val bufferStart = input.filePointer - count
+            if (offset in bufferStart..input.filePointer) {
+                pos = (offset-bufferStart).toInt()
+            } else {
+                input.seek(offset)
+                pos = 0; count = 0
+            }
+            markpos = -1
         }
     }
     private val data = DataInputStream(stream)

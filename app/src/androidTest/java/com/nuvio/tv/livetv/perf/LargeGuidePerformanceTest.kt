@@ -20,7 +20,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -29,6 +29,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.nuvio.tv.MainActivity
+import com.nuvio.tv.livetv.model.ChannelGroup
+import com.nuvio.tv.livetv.model.ChannelSort
 import com.nuvio.tv.livetv.ui.LiveTvViewModel
 import com.nuvio.tv.livetv.ui.LoadingEntryPoint
 import com.nuvio.tv.ui.navigation.NuvioNavHost
@@ -147,7 +149,8 @@ class LargeGuidePerformanceTest {
             prefs.updateSettings { it.copy(showPreview = false, resumeLastInPreview = false,
                 autoPlayLastChannel = false, keepLiveOnHome = false, previewHomeChannels = false,
                 showAllChannelsGroup = true, groupDuplicateChannels = false,
-                openLiveTvTab = "guide", browseByChannelName = true, modernInterface = true) }
+                openLiveTvTab = "guide", browseByChannelName = true, modernInterface = true,
+                channelSort=ChannelSort.NAME,cleanChannelNames=false,nameRemovals="",cleanGroupNames=false,groupSort="custom") }
         }
         repo.ensureLoaded()
         val start = now()
@@ -163,7 +166,9 @@ class LargeGuidePerformanceTest {
             }
             assertEquals(count, repo.channels.value.count { it.sourceId == source })
             assertEquals(guideCount, repo.autoMatches.value.size)
-            report("seed", JSONObject().put("importAndMatchMs", now() - start)
+            val seeded=repo.channels.value.filterIndexed { idx,_ -> idx % 1601==0 }.take(37).map { it.key }
+            runBlocking { prefs.setFavoritesIn(seeded,seeded.toSet()) }
+            report("seed", JSONObject().put("importAndMatchMs", now() - start).put("seededFavorites",seeded.size)
                 .put("matched", repo.autoMatches.value.size).put("memory", memory()).put("peakMemory", peak.snapshot()))
         } finally { peak.close() }
     }
@@ -242,6 +247,15 @@ class LargeGuidePerformanceTest {
                         model.uiState.value.allVisibleChannels.size == count
                 }
                 val catalogueReadyMs = now() - start
+                val requireIndexed=args.getString("guidePerfRequireIndexed")=="true"
+                val repoBackend=repo.channels.value.javaClass.simpleName
+                val catalogueBackend=model.uiState.value.allVisibleChannels.javaClass.simpleName
+                if(requireIndexed) {
+                    assertEquals("Candidate must actually use the disk-backed repository","IndexedCatalogueRows",repoBackend)
+                    assertEquals("Candidate must actually use the indexed Guide","IndexedCatalogueRows",catalogueBackend)
+                } else {
+                    assertTrue(repoBackend!="IndexedCatalogueRows" && catalogueBackend!="IndexedCatalogueRows")
+                }
                 val groups = model.uiState.value.groups.filter { it.title.startsWith("Perf Group ") }.sortedBy { it.title }
                 val groupTimes = JSONArray()
                 // Measure real ViewModel group selection, with a rendered-row assertion.
@@ -254,6 +268,7 @@ class LargeGuidePerformanceTest {
                             model.uiState.value.channels.size == groupSize
                     }
                     val stateMs = now() - t
+                    if(requireIndexed) assertEquals("Group must actually be an indexed row view","IndexedCatalogueRows",model.uiState.value.channels.javaClass.simpleName)
                     val name = "Perf Channel %06d".format(java.util.Locale.US, index * groupSize + 1)
                     compose.waitUntil(30_000) { compose.onAllNodes(hasText(name)).fetchSemanticsNodes().isNotEmpty() }
                     compose.onAllNodes(hasText(name))[0].assertIsDisplayed()
@@ -293,14 +308,44 @@ class LargeGuidePerformanceTest {
                 android.util.Log.i("GuidePerf", "navigation verified firstRowsMs=$firstRowsMs firstVisibleMs=$firstVisibleMs guideVisibleMs=$guideVisibleMs catalogueReadyMs=$catalogueReadyMs groups=$groupTimes scrollMs=$scrollMs furthest=${visibleNumbers.maxOrNull()} gfxFrames=${gfx.size} frameCallbacks=${callbacks.size}")
                 assertTrue("No usable frame samples: gfxinfo=${gfx.size}, FrameMetrics=${callbacks.size}", ns.size >= 10)
                 fun percentile(p: Double) = ns[(ceil(p * ns.size).toInt() - 1).coerceIn(ns.indices)] / 1_000_000.0
+                val afterScroll=memory()
+                val sustained=now()
+                // Move through more real groups after frame collection; assert the exact rows,
+                // then exercise both indexed favorites and a name search (including app guide search).
+                for(n in 1..20) {
+                    val group=groups[n%groups.size]
+                    instrumentation.runOnMainSync { model.selectGroup(group.id) }
+                    await(30_000,"Sustained navigation group failed") {
+                        model.uiState.value.selectedGroupId==group.id && model.uiState.value.channels.size==groupSize
+                    }
+                    if(n%5==0) {
+                        val name="Perf Channel %06d".format(java.util.Locale.US,(n%groups.size)*groupSize+1)
+                        compose.waitUntil(30_000) { compose.onAllNodes(hasText(name)).fetchSemanticsNodes().isNotEmpty() }
+                    }
+                }
+                val favExpected=(count+1600)/1601
+                instrumentation.runOnMainSync { model.selectGroup(ChannelGroup.FAVORITES) }
+                await(30_000,"Favorites failed to restore") { model.uiState.value.selectedGroupId==ChannelGroup.FAVORITES &&
+                    model.uiState.value.channels.size==minOf(37,favExpected) }
+                compose.waitUntil(30_000) { compose.onAllNodes(hasText(firstName)).fetchSemanticsNodes().isNotEmpty() }
+                instrumentation.runOnMainSync { model.setSearchQuery("Perf Channel 0001") }
+                await(90_000,"Search did not finish with exact channel matches") { model.uiState.value.selectedGroupId==ChannelGroup.SEARCH &&
+                    !model.uiState.value.searchingShows && model.uiState.value.channels.size==100 }
+                if(requireIndexed) assertEquals("Search must use indexed row view","IndexedCatalogueRows",model.uiState.value.channels.javaClass.simpleName)
+                compose.waitUntil(30_000) { compose.onAllNodes(hasText("Perf Channel 000100")).fetchSemanticsNodes().isNotEmpty() }
+                instrumentation.runOnMainSync { model.leaveSearch() }
+                compose.waitForIdle()
                 report(label, JSONObject().put("firstRowsMs", firstRowsMs).put("firstVisibleMs", firstVisibleMs)
                     .put("guideVisibleMs", guideVisibleMs).put("catalogueReadyObservedMs", catalogueReadyMs).put("groupSwitches", groupTimes)
                     .put("scroll", JSONObject().put("keys", 30).put("elapsedMs", scrollMs)
                         .put("frames", ns.size).put("frameSource", frameSource).put("droppedMetricCallbacks", dropped.get())
                         .put("p50Ms", percentile(.5)).put("p95Ms", percentile(.95)).put("p99Ms", percentile(.99))
                         .put("over16_67Ms", ns.count { it > 16_666_667L }))
-                    .put("memoryBeforeScroll", before).put("memoryAfterScroll", memory())
+                    .put("memoryBeforeScroll", before).put("memoryAfterScroll", afterScroll)
+                    .put("repoBackend",repoBackend).put("guideBackend",catalogueBackend)
+                    .put("sustainedMs",now()-sustained).put("memoryAfterSustained",memory())
                     .put("furthestVisibleChannel", visibleNumbers.maxOrNull()).put("peakMemory", peak.snapshot()))
+                compose.waitForIdle()
             }
         } finally {
             if (attached) instrumentation.runOnMainSync { window.get()?.removeOnFrameMetricsAvailableListener(listener) }

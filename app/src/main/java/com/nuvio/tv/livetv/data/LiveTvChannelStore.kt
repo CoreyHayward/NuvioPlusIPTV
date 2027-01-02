@@ -70,14 +70,18 @@ class LiveTvChannelStore @Inject constructor(
                 }
             }
         }
-        scope.launch { displayChannels.collectLatest { channelKeys.update(it, BackgroundWork.channelIndexing) } }
+        scope.launch { displayChannels.collectLatest {
+            // Never retain every decoded channel in the legacy key table when the list
+            // already has a key index; release an older materialized snapshot too.
+            channelKeys.update(if (it is IndexedCatalogueRows) emptyList() else it, BackgroundWork.channelIndexing)
+        } }
     }
 
     internal fun displayedChannel(key: String, last: Boolean = false): LiveChannel? =
         displayedChannel(key, displayChannels.value, last)
 
     internal fun displayedChannel(key: String, channels: List<LiveChannel>, last: Boolean = false): LiveChannel? =
-        channelKeys.find(channels, key, last)
+        if (channels is IndexedCatalogueRows) channels.lookup(key,last) else channelKeys.find(channels, key, last)
 
     /**
      * Each playlist's logo choice: "Prefer logos from playlist" keeps the playlist's own (the
@@ -90,7 +94,7 @@ class LiveTvChannelStore @Inject constructor(
         preferEpg: Set<String>
     ): List<LiveChannel> {
         if (epgLogos.isEmpty()) return channels
-        return channels.map { c ->
+        val choose: (LiveChannel)->LiveChannel = { c ->
             val fromGuide = epgLogos[c.key]
             val own = c.logo?.takeIf { it.isNotBlank() }
             val logo = if (c.sourceId in preferEpg) fromGuide ?: c.logo else own ?: fromGuide
@@ -98,6 +102,7 @@ class LiveTvChannelStore @Inject constructor(
             val backup = (if (logo == fromGuide) own else fromGuide)?.takeIf { it != logo }
             if (logo == c.logo && backup == c.logoBackup) c else c.copy(logo = logo, logoBackup = backup)
         }
+        return if (channels is IndexedCatalogueRows) channels.mapLogos(choose) else channels.map(choose)
     }
 
     private fun named(
@@ -253,16 +258,18 @@ class LiveTvChannelStore @Inject constructor(
      */
     private fun withPickedLogos(channels: List<LiveChannel>, picked: Map<String, String>): List<LiveChannel> {
         if (picked.isEmpty()) return channels
-        val current = channels.mapTo(HashSet()) { it.key }
+        val current = if (channels is IndexedCatalogueRows) picked.keys.filterTo(HashSet()) { channels.indexOfKey(it)>=0 }
+            else channels.mapTo(HashSet()) { it.key }
         // As with renames: a logo picked for one copy spot stays on that spot.
         val byId = stableIndex(picked.filterKeys {
             it !in current && !com.nuvio.tv.livetv.model.ChannelPlacement.isPlacement(it)
         })
-        return channels.map { c ->
+        val choose: (LiveChannel)->LiveChannel = { c ->
             val logo = picked[c.key] ?: stableId(c.key)?.let { byId[it] }
             if (logo == null || logo == c.logo) c
             else c.copy(logo = logo, logoBackup = c.logo?.takeIf { it.isNotBlank() } ?: c.logoBackup)
         }
+        return if (channels is IndexedCatalogueRows) channels.mapLogos(choose) else channels.map(choose)
     }
 
     private fun <T> stableIndex(byKey: Map<String, T>): Map<String, T> {

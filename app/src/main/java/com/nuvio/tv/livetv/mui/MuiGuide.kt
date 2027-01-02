@@ -2,6 +2,9 @@
 
 package com.nuvio.tv.livetv.mui
 
+import com.nuvio.tv.livetv.data.channelIndex
+import com.nuvio.tv.livetv.data.IndexedCatalogueRows
+
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.sp
 import com.nuvio.tv.R
@@ -272,7 +275,7 @@ internal fun MuiGuide(
     // The group list on the left is showing (see openGroups below).
     var groupsOpen by remember { mutableStateOf(false) }
     val startKey = remember(playingKey, channels) {
-        playingKey?.takeIf { k -> channels.any { it.key == k } } ?: channels.firstOrNull()?.key
+        playingKey?.takeIf { k -> channels.channelIndex(k)>=0 } ?: channels.firstOrNull()?.key
     }
     val scope = rememberCoroutineScope()
     // One focus requester per cell, so Up and Down can land on a chosen cell (the one at the same time).
@@ -398,7 +401,7 @@ internal fun MuiGuide(
     // A channel number typed on the remote: the highlight goes to that channel (its group is already showing).
     LaunchedEffect(jumpKey, channels) {
         val k = jumpKey ?: return@LaunchedEffect
-        val idx = channels.indexOfFirst { it.key == k }
+        val idx = channels.channelIndex(k)
         if (idx < 0) return@LaunchedEffect
         delay(80)
         focusNow(idx)
@@ -432,7 +435,7 @@ internal fun MuiGuide(
         guideOpened = true
         seenGroup = groupId
         if (groupsOpen || jumpKey != null) return@LaunchedEffect
-        val idx = channels.indexOfFirst { it.key == startKey }.coerceAtLeast(0)
+        val idx = channels.channelIndex(startKey).coerceAtLeast(0)
         listState.scrollToItem((idx - 2).coerceAtLeast(0))
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.any { it.index == idx } }.first { it }
         if (!groupsOpen) focusNow(idx)
@@ -530,7 +533,10 @@ internal fun MuiGuide(
         snapshotFlow { (preparing ?: timeline) to listState.firstVisibleItemIndex / 8 }.collectLatest { (page, block) ->
             val first = (block * 8 - 8).coerceIn(0, channels.size)
             val last = (first + 40).coerceAtMost(channels.size)
-            val read = vm.requestGuidePage(page.start, page.end, channels.subList(first, last).map { it.key })
+            val keys = if (channels is IndexedCatalogueRows) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                channels.subList(first,last).map { it.key }.also { if(first<last) channels.prime((first+8).coerceAtMost(last-1)) }
+            } else channels.subList(first,last).map { it.key }
+            val read = vm.requestGuidePage(page.start, page.end, keys)
             read?.join()
             if (read?.isCancelled != true) {
                 loadedPage = page
@@ -812,9 +818,9 @@ internal fun MuiGuide(
         val back = selected
         scope.launch {
             withFrameNanos { }
-            if (changed || back == null || channels.none { it.key == back.first.key }) focusNow(0)
+            if (changed || back == null || channels.channelIndex(back.first.key)<0) focusNow(0)
             else if (!runCatching { reqFor(if (onName) nameKey(back.first) else cellKey(back.first, back.second)).requestFocus() }.getOrDefault(false)) {
-                focusNow(channels.indexOfFirst { it.key == back.first.key }.coerceAtLeast(0))
+                focusNow(channels.channelIndex(back.first.key).coerceAtLeast(0))
             }
         }
     }
@@ -865,7 +871,7 @@ internal fun MuiGuide(
     fun backToNow(): Boolean {
         preparing = null
         val (ch, p) = selected ?: return false
-        val row = channels.indexOfFirst { it.key == ch.key }
+        val row = channels.channelIndex(ch.key)
         if (row < 0) return false
         pendingStep = null
         if (day != today || timeline.start > baseStart || timeline.end <= now) {
@@ -1110,7 +1116,7 @@ internal fun MuiGuide(
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
                     val on = selected ?: return@onPreviewKeyEvent true
                     if (pageUp || pageDown) {
-                        val at = channels.indexOfFirst { it.key == on.first.key }
+                        val at = channels.channelIndex(on.first.key)
                         if (at < 0) return@onPreviewKeyEvent true
                         val to = (at + if (pageUp) -8 else 8).coerceIn(0, channels.lastIndex)
                         if (to != at) { nav.anchor = on.second?.takeUnless { it.isGuideGap }?.startMs ?: nav.anchor; scope.launch { jumpRow(to) } }
@@ -1167,7 +1173,7 @@ internal fun MuiGuide(
                 val from = steps.pending ?: listState.layoutInfo.visibleItemsInfo
                     .firstOrNull { it.key == sel.first.key }?.index
                     ?.takeIf { channels.getOrNull(it)?.key == sel.first.key }
-                    ?: channels.indexOfFirst { it.key == sel.first.key }
+                    ?: channels.channelIndex(sel.first.key)
                 if (from < 0) return@onPreviewKeyEvent false
                 val to = from + if (up) -1 else 1
                 if (to !in channels.indices) {
