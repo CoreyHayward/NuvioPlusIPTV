@@ -44,4 +44,4 @@ assert configured in (1024, 1536) and configured - 150 <= mem <= configured, (co
 print(f"Verified guest RAM: {mem:.1f} MiB (configured {configured})")
 PY
 [[ "$(adb shell getprop dalvik.vm.heapsize | tr -d '\r')" == 384m ]] || { echo "Unexpected guest heap"; exit 1; }
-bash "$root/ci/benchmarks/guide/run.sh" "$out"
+bash "$root/ci/benchmarks/guide/release-run.sh" "$out"

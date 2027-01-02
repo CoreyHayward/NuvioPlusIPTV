@@ -147,7 +147,8 @@ class LargeGuidePerformanceTest {
             prefs.updateSettings { it.copy(showPreview = false, resumeLastInPreview = false,
                 autoPlayLastChannel = false, keepLiveOnHome = false, previewHomeChannels = false,
                 showAllChannelsGroup = true, groupDuplicateChannels = false,
-                openLiveTvTab = "guide", browseByChannelName = true, modernInterface = true) }
+                openLiveTvTab = "guide", browseByChannelName = true, modernInterface = true,
+                openOn = "LIVE_TV", showInSidebar = true) }
         }
         repo.ensureLoaded()
         val start = now()
@@ -165,6 +166,32 @@ class LargeGuidePerformanceTest {
             assertEquals(guideCount, repo.autoMatches.value.size)
             report("seed", JSONObject().put("importAndMatchMs", now() - start)
                 .put("matched", repo.autoMatches.value.size).put("memory", memory()).put("peakMemory", peak.snapshot()))
+            // Prepare synthetic guest onboarding using the same real app stores. Do
+            // this AFTER the seed measurement, and never sign in or use provider keys.
+            lateinit var onboarding: com.nuvio.tv.data.local.AppOnboardingDataStore
+            lateinit var layout: com.nuvio.tv.data.local.LayoutPreferenceDataStore
+            lateinit var experience: com.nuvio.tv.data.local.ExperienceModeDataStore
+            ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).use { scenario ->
+                scenario.onActivity { activity ->
+                    onboarding = activity.appOnboardingDataStore
+                    layout = activity.layoutPreferenceDataStore
+                    experience = activity.experienceModeDataStore
+                }
+                runBlocking {
+                    onboarding.setHasSeenAuthQrOnFirstLaunch(true)
+                    onboarding.setPlaylistSetupDone()
+                    experience.setMode(com.nuvio.tv.domain.model.ExperienceMode.ADVANCED)
+                    experience.setAddonSetupSkipped(true)
+                    layout.setLayout(com.nuvio.tv.domain.model.HomeLayout.MODERN)
+                    assertTrue(onboarding.state.first().hasSeenAuthQr)
+                    assertTrue(!onboarding.state.first().needsPlaylistSetup)
+                }
+            }
+            com.nuvio.tv.livetv.startup.StartPage.save(context, Screen.LiveTv.route, prefs.activeProfileId.value)
+            com.nuvio.tv.livetv.startup.StartPage.saveLook(context, runBlocking { prefs.currentSettings() })
+            assertEquals(Screen.LiveTv.route, com.nuvio.tv.livetv.startup.StartPage.cachedRoute(context, prefs.activeProfileId.value))
+            Thread.sleep(500)
         } finally { peak.close() }
     }
 
