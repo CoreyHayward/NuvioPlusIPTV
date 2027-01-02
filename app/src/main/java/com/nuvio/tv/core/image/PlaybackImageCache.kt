@@ -11,6 +11,8 @@ object PlaybackImageCache {
 
     internal fun trimForPlayback() = budget.trimForPlayback()
 
+    internal fun trimForPressure() = budget.trimForPressure()
+
     // Attaching lazily avoids creating an ImageLoader merely to reduce its cache.
     internal fun attach(cache: MemoryCache) = budget.attach(cache)
 }
@@ -52,6 +54,9 @@ internal class PlaybackImageCacheBudget(
         appliedMaxBytes = limit
         cache.maxSize = limit
     }
+
+    @Synchronized
+    fun trimForPressure() { cache?.let { it.trimToSize(it.size / 2) } }
 
     private companion object { const val COMPACT_BYTES = 8L * 1024 * 1024 }
 

@@ -1,7 +1,7 @@
-name: API25 selective guide stress comparison (isolated)
+name: 1GB playback and system-memory soak (isolated)
 on:
   push:
-    branches: [experiments/tv-guide-selective-api28]
+    branches: [experiments/tv-memory-playback-soak]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -64,9 +64,9 @@ jobs:
           else
             echo '::warning::KVM device absent; emulator runner will detect whether software emulation is available.'
           fi
-      - name: Verify API25 TV image availability
+      - name: Verify API31 TV image availability
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "system-images;android-25;android-tv;x86" "emulator" "platform-tools"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "system-images;android-31;android-tv;x86" "emulator" "platform-tools"
       - name: Restore Gradle dependency and task caches
         id: gradle-cache
         uses: actions/cache/restore@v4
@@ -80,7 +80,7 @@ jobs:
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:
-          BASE_SHA: ${{ inputs.baseline_sha || 'a320e4c6ee332a1810fe64d1d39c7baebdf18b62' }}
+          BASE_SHA: ${{ inputs.baseline_sha || '5062409dde751f7fa803fc5a32607fd65ca8e05a' }}
         run: |
           set -euo pipefail
           # The benchmark is self-contained. Existing upstream AndroidTest sources
@@ -119,26 +119,6 @@ jobs:
           fi
           build "$GITHUB_WORKSPACE"
           ./gradlew --stop
-      - name: Verify combined focused regressions
-        if: matrix.ram == 1024
-        run: |
-          set -euo pipefail
-          backup=$(mktemp -d "$RUNNER_TEMP/guide-combined-regressions.XXXXXX")
-          mv app/src/test/java "$backup/common"
-          mv app/src/testFull/java "$backup/full"
-          restore() {
-            mv app/src/test/java "$backup/focused"
-            mv "$backup/common" app/src/test/java
-            mv "$backup/full" app/src/testFull/java
-          }
-          trap restore EXIT
-          mkdir -p app/src/test/java/com/nuvio/tv/livetv/home app/src/test/java/com/nuvio/tv/livetv/data
-          cp "$backup/common/com/nuvio/tv/livetv/home/HomeRowChannelsTest.kt" app/src/test/java/com/nuvio/tv/livetv/home/
-          cp "$backup/common/com/nuvio/tv/livetv/data/ChannelDisplayChangesTest.kt" app/src/test/java/com/nuvio/tv/livetv/data/
-          ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.home.HomeRowChannelsTest' --tests 'com.nuvio.tv.livetv.data.ChannelDisplayChangesTest' --stacktrace
-          mkdir -p out/combined-regressions
-          cp app/build/test-results/testFullDebugUnitTest/TEST-*.xml out/combined-regressions/
-          ./gradlew --stop
       - name: Save Gradle caches before emulator testing
         if: steps.gradle-cache.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -162,20 +142,28 @@ jobs:
           else
             python3 ci/benchmarks/guide/fixture.py "$fixture"
           fi
+          # Use only a deterministic generated 720p video with silent audio.
+          command -v ffmpeg
+          mkdir -p "$fixture/never-play"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i anullsrc=r=48000:cl=stereo -t 120 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 50 -b:v 1500k -c:a aac -b:a 96k -f mpegts "$fixture/never-play/1.ts"
+          python3 - "$fixture" <<'PYVIDEO'
+          import json, pathlib, sys
+          root=pathlib.Path(sys.argv[1])
+          m=json.loads((root/"manifest.json").read_text())
+          for i in (1,2):
+              (root/"never-play"/f"{1+i*m['groupSize']}.ts").symlink_to("1.ts")
+          PYVIDEO
+          ffprobe -v error -show_streams -of json "$fixture/never-play/1.ts" > out/synthetic-video.json
           cp "$fixture/manifest.json" out/
           python3 -m http.server 8765 --bind 127.0.0.1 --directory "$fixture" > out/fixture-server.log 2>&1 &
           echo "GUIDE_FIXTURE_DIR=$fixture" >> "$GITHUB_ENV"
           curl --fail --retry 5 --retry-connrefused http://127.0.0.1:8765/manifest.json
       - name: Measure verified constrained Android TV emulator
         run: bash ci/benchmarks/guide/start-emulator.sh out
-      - name: Summarise verified measurements
-        run: |
-          python3 ci/benchmarks/guide/summarize.py out | tee out/summary.md
-          cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: api25-selective-stress-results-${{ matrix.ram }}
+          name: system-memory-playback-soak-${{ matrix.ram }}
           path: out/
           if-no-files-found: warn
           retention-days: 14

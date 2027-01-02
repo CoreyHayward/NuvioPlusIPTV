@@ -42,6 +42,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -362,6 +364,145 @@ class LargeGuidePerformanceTest {
         } finally {
             if (attached) instrumentation.runOnMainSync { window.get()?.removeOnFrameMetricsAvailableListener(listener) }
             frameThread.quitSafely()
+            peak.close()
+        }
+    }
+    /** Playback + guide + Home soak using a locally generated video, never a user stream. */
+    @Test fun playbackGuideSoak() {
+        requireFixture()
+        val label = requireNotNull(args.getString("guidePerfLabel")).also { require(it.matches(Regex("[a-z0-9-]{1,32}"))) }
+        runBlocking {
+            withTimeout(60_000) { prefs.activeProfileReady.first { it } }
+            assertEquals("$base/playlist.m3u", prefs.currentPlaylists().single().url)
+            prefs.updateSettings { it.copy(showPreview = true, openFullscreenOnSelect = false,
+                keepLiveOnHome = false, previewHomeChannels = false, rewindAlways = false,
+                resumeLastInPreview = false, autoPlayLastChannel = false) }
+        }
+        val vm = AtomicReference<LiveTvViewModel?>()
+        val navRef = AtomicReference<androidx.navigation.NavHostController?>()
+        val route = AtomicReference("")
+        val peak = PeakSampler()
+        val sampleList = JSONArray()
+        val start = now()
+        val pressureEvents = Collections.synchronizedList(mutableListOf<String>())
+        val pressureScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        val pressureJob = pressureScope.launch {
+            com.nuvio.tv.livetv.data.MemoryPressure.events.collect { pressureEvents.add(it.name) }
+        }
+        val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        var completedCycles = 0
+        fun sample(stage: String, extra: JSONObject = JSONObject()) {
+            val info = android.app.ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            sampleList.put(extra.put("stage", stage).put("elapsedMs", now() - start)
+                .put("memory", memory()).put("systemAvailableKb", info.availMem / 1024)
+                .put("systemThresholdKb", info.threshold / 1024).put("systemLow", info.lowMemory))
+            // Persist before each transition so an LMK still leaves valid partial evidence.
+            report(label, JSONObject().put("completedCycles", completedCycles)
+                .put("samples", sampleList).put("peakMemory", peak.snapshot())
+                .put("pressureEvents", JSONArray(synchronized(pressureEvents) { pressureEvents.toList() })))
+        }
+        try {
+            ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        NuvioTheme {
+                            val nav = rememberNavController()
+                            NuvioNavHost(nav, startDestination = Screen.LiveTv.route)
+                            val entry by nav.currentBackStackEntryAsState()
+                            SideEffect {
+                                navRef.set(nav)
+                                route.set(entry?.destination?.route.orEmpty())
+                            }
+                            entry?.takeIf { it.destination.route == Screen.LiveTv.route }?.let { owner ->
+                                val model = hiltViewModel<LiveTvViewModel>(owner)
+                                SideEffect { vm.set(model) }
+                            }
+                        }
+                    }
+                }
+                compose.waitUntil(180_000) {
+                    route.get() == Screen.LiveTv.route && vm.get()?.let {
+                        it.settingsLoaded.value && it.menuStyleLoaded.value &&
+                            it.uiState.value.allVisibleChannels.size == count &&
+                            it.uiState.value.groups.count { g -> g.title.startsWith("Perf Group ") } >= 3
+                    } == true
+                }
+                val model = requireNotNull(vm.get())
+                val groups = model.uiState.value.groups.filter { it.title.startsWith("Perf Group ") }.sortedBy { it.title }
+                fun position(): Long {
+                    var p = -1L
+                    instrumentation.runOnMainSync { p = model.playback.player?.currentPosition ?: -1L }
+                    return p
+                }
+                fun requireProgress(key: String) {
+                    compose.waitUntil(90_000) {
+                        model.playbackState.value.let { it.channelKey == key && it.isPlaying &&
+                            it.hasRenderedVideoFrame && it.error == null && it.videoHeight > 0 }
+                    }
+                    val p = position()
+                    assertTrue("Decoder position unavailable", p >= 0)
+                    compose.waitUntil(20_000) { position() >= p + 2_000 }
+                    assertTrue("Playback error: " + model.playbackState.value.error, model.playbackState.value.error == null)
+                }
+                sample("guide-ready")
+                repeat(3) { cycle ->
+                    val g = groups[cycle]
+                    instrumentation.runOnMainSync { model.selectGroup(g.id) }
+                    compose.waitUntil(60_000) {
+                        model.uiState.value.selectedGroupId == g.id && model.uiState.value.channels.size == groupSize
+                    }
+                    val channel = model.uiState.value.channels.first()
+                    val number = cycle * groupSize + 1
+                    val name = "Perf Channel %06d".format(java.util.Locale.US, number)
+                    compose.waitUntil(60_000) { compose.onAllNodes(hasText(name)).fetchSemanticsNodes().isNotEmpty() }
+                    compose.onAllNodes(hasText(name))[0].assertIsDisplayed()
+                    assertTrue("Fixture stream mismatch: " + channel.url, channel.url == "$base/never-play/$number.ts")
+                    val tune = now()
+                    instrumentation.runOnMainSync { model.previewGuideChannel(channel) }
+                    requireProgress(channel.key)
+                    sample("preview-$cycle", JSONObject().put("tuneAndAdvanceMs", now() - tune)
+                        .put("videoHeight", model.playbackState.value.videoHeight))
+                    instrumentation.runOnMainSync { com.nuvio.tv.livetv.ui.LiveTvFullscreen.request() }
+                    compose.waitUntil(30_000) { com.nuvio.tv.livetv.ui.LiveTvFullscreen.active.value }
+                    requireProgress(channel.key)
+                    // Hold actual video playback for 15 seconds, then check continued progress.
+                    val hold = position()
+                    Thread.sleep(15_000)
+                    requireProgress(channel.key)
+                    assertTrue("Playback stalled in fullscreen", position() >= hold + 10_000)
+                    sample("fullscreen-$cycle")
+                    repeat(3) {
+                        if (com.nuvio.tv.livetv.ui.LiveTvFullscreen.active.value) {
+                            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                            compose.waitForIdle()
+                            Thread.sleep(300)
+                        }
+                    }
+                    compose.waitUntil(30_000) { !com.nuvio.tv.livetv.ui.LiveTvFullscreen.active.value }
+                    requireProgress(channel.key)
+                    sample("guide-return-$cycle")
+                    // Open the actual Home route and return. The configured no-background
+                    // playback setting is identical in both arms.
+                    instrumentation.runOnMainSync { requireNotNull(navRef.get()).navigate(Screen.Home.route) { launchSingleTop = true } }
+                    compose.waitUntil(45_000) { route.get() == Screen.Home.route }
+                    Thread.sleep(5_000)
+                    sample("home-$cycle")
+                    instrumentation.runOnMainSync { requireNotNull(navRef.get()).popBackStack() }
+                    compose.waitUntil(60_000) {
+                        route.get() == Screen.LiveTv.route && model.uiState.value.allVisibleChannels.size == count
+                    }
+                    completedCycles++
+                    sample("recovered-guide-$cycle")
+                }
+                instrumentation.runOnMainSync { model.playback.stop() }
+                Thread.sleep(5_000)
+                sample("stopped-recovered")
+                assertEquals(3, completedCycles)
+            }
+        } finally {
+            pressureJob.cancel()
             peak.close()
         }
     }

@@ -31,6 +31,29 @@ class PlaybackImageCacheTest {
         assertEquals(2 * MIB, replacement.maxSize)
     }
 
+    @Test fun pressureTrimsOnlyAttachedPicturesAndPreservesPlaybackBudget() {
+        val budget=PlaybackImageCacheBudget()
+        budget.trimForPressure() // no cache constructed or retained yet
+        val cache=cache(64)
+        repeat(32) { index ->
+            cache[MemoryCache.Key("poster-$index")] = MemoryCache.Value(
+                Bitmap.createBitmap(512,512,Bitmap.Config.ARGB_8888).asImage()
+            )
+        }
+        budget.attach(cache)
+        budget.trimForPressure()
+        assertEquals(16 * MIB, cache.size)
+        assertEquals(64 * MIB, cache.maxSize)
+        budget.setOnDemandPlaying(true)
+        budget.trimForPressure()
+        assertEquals(8 * MIB, cache.size)
+        assertEquals(16 * MIB,cache.maxSize)
+        budget.setOnDemandPlaying(false)
+        assertEquals(64 * MIB,cache.maxSize)
+        assertEquals(8 * MIB,cache.size)
+        assertNotNull(cache[MemoryCache.Key("poster-31")])
+    }
+
     private fun cache(mebibytes: Long) = MemoryCache.Builder()
         .maxSizeBytes(mebibytes * MIB)
         .weakReferencesEnabled(false)

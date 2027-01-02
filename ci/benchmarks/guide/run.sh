@@ -29,49 +29,45 @@ run_one() {
   local app testapk runner path
   app=$(find "$checkout/app/build/outputs/apk/full/debug" -type f -name '*.apk' | head -1)
   testapk=$(find "$checkout/app/build/outputs/apk/androidTest/full/debug" -type f -name '*.apk' | head -1)
-  test -f "$app" && test -f "$testapk"
+  (test -f "$app" && test -f "$testapk") || return 1
   git -C "$checkout" rev-parse HEAD > "$out/$label/source-commit.txt"
   sha256sum "$checkout/app/src/androidTest/java/com/nuvio/tv/livetv/perf/LargeGuidePerformanceTest.kt" | cut -d' ' -f1 > "$out/$label/instrumentation-sha256.txt"
-  adb install -r -t "$app"
-  adb install -r -t "$testapk"
+  adb install -r -t "$app" || return 1
+  adb install -r -t "$testapk" || return 1
   runner=$(adb shell pm list instrumentation | tr -d '\r' | sed -n "s/^instrumentation:\([^ ]*\) (target=$pkg)$/\1/p")
-  test -n "$runner"
-  adb shell pm clear "$pkg"
-  adb shell pm clear "${runner%%/*}"
+  test -n "$runner" || return 1
+  adb shell pm clear "$pkg" || return 1
+  adb shell pm clear "${runner%%/*}" || return 1
   run_test() {
-    local method="$1" result="$2"
-    adb shell am force-stop "$pkg"
+    local method="$1" result="$2" rc=0
+    adb shell am force-stop "$pkg" || return 1
     timeout --kill-after=10s 1300s "$ANDROID_HOME/platform-tools/adb" shell am instrument -w -r -e class "$testclass#$method" \
       -e guidePerfBase http://10.0.2.2:8765 -e guidePerfChannels "$count" \
       -e guidePerfMapped "$mapped" -e guidePerfGroupSize "$group_size" \
-      -e guidePerfLabel "$result" "$runner" | tee "$out/$label/$result.log"
-    grep -Eq '^OK \(1 test\)' "$out/$label/$result.log"
+      -e guidePerfLabel "$result" "$runner" | tee "$out/$label/$result.log" || rc=$?
     path="/sdcard/Android/data/$pkg/files/guide-perf-$result.json"
-    adb pull "$path" "$out/$label/$result.json"
-    python3 -m json.tool "$out/$label/$result.json"
-    if [[ "$method" == cachedGuideNavigation ]]; then
-      adb pull "/sdcard/Android/data/$pkg/files/guide-perf-$result-gfxinfo.txt" "$out/$label/$result-gfxinfo.txt" || true
-    fi
+    # Preserve partial checkpoints even if Android killed the app.
+    timeout -k 4s 25s "$ANDROID_HOME/platform-tools/adb" pull "$path" "$out/$label/$result.json" || true
+    if [[ -f "$out/$label/$result.json" ]]; then python3 -m json.tool "$out/$label/$result.json"; fi
+    if ((rc != 0)) || ! grep -Eq '^OK \(1 test\)' "$out/$label/$result.log"; then return 1; fi
+    test -s "$out/$label/$result.json"
   }
-  run_test seedFixture seed
-  for i in 1 2 3; do
-    run_test cachedGuideNavigation "cached-$i"
-  done
-  # Separate traced pass: never include its timings in the three measured iterations.
-  if [[ "${GUIDE_CAPTURE_TRACE:-false}" == true ]] && adb shell command -v perfetto >/dev/null 2>&1; then
-    trace="/data/misc/perfetto-traces/guide-perf-$label.perfetto-trace"
-    adb shell perfetto --txt -c - -o "$trace" < "$root/ci/benchmarks/guide/trace.pbtxt" > "$out/$label/perfetto.log" 2>&1 &
-    trace_job=$!
-    sleep 2
-    run_test cachedGuideNavigation trace
-    if wait "$trace_job" && adb pull "$trace" "$out/$label/guide.perfetto-trace"; then
-      echo "Trace captured (separate run)." >> "$out/$label/perfetto.log"
-    else
-      echo "Trace unavailable; timed benchmark results remain valid." >> "$out/$label/perfetto.log"
-    fi
-  fi
-  adb logcat -d -t 2500 > "$out/$label/device-log.txt"
+  run_test seedFixture seed || return 1
+  run_test playbackGuideSoak soak || return 1
+  python3 - "$out/$label/soak.json" <<'PYSOAK' || return 1
+import sys,json
+m=json.load(open(sys.argv[1]))
+assert m["completedCycles"] == 3
+assert m["samples"][-1]["stage"] == "stopped-recovered"
+PYSOAK
+  adb logcat -d -t 3000 > "$out/$label/device-log.txt" || true
 }
-# Candidate first so a possible baseline LMK cannot block candidate measurements.
-run_one "$root" candidate
-if [[ -n "${GUIDE_BASE_WORKTREE:-}" ]]; then run_one "$GUIDE_BASE_WORKTREE" baseline; fi
+status=0
+run_one "$root" candidate || status=1
+adb logcat -d -t 4000 > "$out/candidate-final-log.txt" || true
+if [[ -n "${GUIDE_BASE_WORKTREE:-}" ]]; then
+  timeout -k 2s 10s "$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed >/dev/null || exit 1
+  run_one "$GUIDE_BASE_WORKTREE" baseline || status=1
+  adb logcat -d -t 4000 > "$out/baseline-final-log.txt" || true
+fi
+exit "$status"
