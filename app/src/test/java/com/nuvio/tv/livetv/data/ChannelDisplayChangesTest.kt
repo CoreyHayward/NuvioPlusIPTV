@@ -1,5 +1,7 @@
 package com.nuvio.tv.livetv.data
 
+import com.nuvio.tv.livetv.model.LiveChannel
+import com.nuvio.tv.livetv.model.ChannelNameEditor
 import com.nuvio.tv.livetv.model.LiveTvSettings
 import com.nuvio.tv.livetv.model.LiveUserState
 import kotlinx.coroutines.flow.asFlow
@@ -141,5 +143,87 @@ class ChannelDisplayChangesTest {
         val output = listOf(initial, initial.copy(infoBannerSeconds = 10), on,
             on.copy(audioPassthrough = true), initial).asFlow().displayChannelSettingsChanges().toList()
         assertEquals(listOf(initial, on, initial), output)
+    }
+
+    private fun channel(n: Int) = LiveChannel("c$n", "p", "Fixture", "UK: Perf Channel $n HD",
+        null, null, null, "g", "Group", n, "https://example.invalid/$n")
+
+    @Test fun `logo-only changes reuse the exact name projection but changed inputs do not`() {
+        val cache = ChannelNameProjectionCache()
+        val original = listOf(channel(1), channel(2))
+        val initial = LiveUserState()
+        val settings = LiveTvSettings(cleanChannelNames = true)
+        var calls = 0
+        fun get(channels: List<LiveChannel>, user: LiveUserState, s: LiveTvSettings) =
+            cache.resolve(channels, user, s, { true }) {
+                calls++
+                channels.map { it.copy(name = user.channelNames[it.key] ?: it.name) }
+            }
+        val first = get(original, initial, settings)
+        assertSame(first, get(original, initial.copy(channelLogos = mapOf("c1" to "logo")), settings))
+        assertSame(first, get(original, initial, settings.copy(showChannelLogos = false)))
+        assertEquals(1, calls)
+        val changed = initial.copy(channelNames = mapOf("c1" to "Renamed"))
+        assertEquals("Renamed", get(original, changed, settings)[0].name)
+        get(original, changed.copy(channelNumbers = mapOf("c1" to 99)), settings)
+        get(original, changed.copy(groupNames = mapOf("g" to "new")), settings)
+        get(original, initial, settings) // Clearing profile overrides.
+        get(original, initial, settings.copy(nameRemovals = "HD"))
+        get(original, initial, settings.copy(cleanGroupNames = false))
+        get(original, initial, settings.copy(cleanChannelNames = false))
+        get(listOf(channel(1), channel(3)), initial, settings)
+        assertEquals(9, calls)
+    }
+
+    @Test fun `compact playback clears the name projection and does not retain new results`() {
+        val cache = ChannelNameProjectionCache()
+        val channels = listOf(channel(1))
+        var retained = true
+        var calls = 0
+        fun get() = cache.resolve(channels, LiveUserState(), LiveTvSettings(), { retained }) {
+            calls++
+            channels.toList()
+        }
+        assertSame(get(), get())
+        assertEquals(1, calls)
+        cache.clear()
+        retained = false
+        get(); get()
+        assertEquals(3, calls)
+        retained = true
+        assertSame(get(), get())
+        assertEquals(4, calls)
+        cache.clear()
+        get()
+        assertEquals(5, calls)
+    }
+
+    @Test fun `measure repeated automatic cleanup on a 60k catalogue versus reused names`() {
+        val channels = (1..60_000).map(::channel)
+        val user = LiveUserState()
+        val settings = LiveTvSettings(cleanChannelNames = true)
+        fun transform() = channels.map { it.copy(name = ChannelNameEditor.autoClean(it.name)) }
+        val expected = transform()
+        assertEquals("Perf Channel 1 HD", expected.first().name)
+        // Warm up the actual name-cleaning regexes before the three paired observations.
+        val initial = transform()
+        assertEquals(expected, initial)
+        val rawTimes = ArrayList<Long>()
+        val cachedTimes = ArrayList<Long>()
+        repeat(3) {
+            val start = System.nanoTime()
+            val raw = transform()
+            rawTimes += System.nanoTime() - start
+            assertEquals(expected, raw)
+            val cache = ChannelNameProjectionCache()
+            val cooked = cache.resolve(channels, user, settings, { true }, ::transform)
+            val cachedStart = System.nanoTime()
+            val reused = cache.resolve(channels, user.copy(channelLogos = mapOf("c1" to "logo")),
+                settings, { true }) { error("Logo edit reran name cleanup") }
+            cachedTimes += System.nanoTime() - cachedStart
+            assertSame(cooked, reused)
+            assertEquals(expected, reused)
+        }
+        println("NAME_PROJECTION_MICROBENCH raw_ns=${rawTimes.sorted()[1]} reuse_ns=${cachedTimes.sorted()[1]} count=60000")
     }
 }

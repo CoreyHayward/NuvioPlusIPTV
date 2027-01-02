@@ -147,7 +147,9 @@ class LargeGuidePerformanceTest {
             prefs.updateSettings { it.copy(showPreview = false, resumeLastInPreview = false,
                 autoPlayLastChannel = false, keepLiveOnHome = false, previewHomeChannels = false,
                 showAllChannelsGroup = true, groupDuplicateChannels = false,
-                openLiveTvTab = "guide", browseByChannelName = true, modernInterface = true) }
+                openLiveTvTab = "guide", browseByChannelName = true, modernInterface = true,
+                cleanChannelNames = true, channelSort = com.nuvio.tv.livetv.model.ChannelSort.NAME,
+                homeRowSource = "favorites") }
         }
         repo.ensureLoaded()
         val start = now()
@@ -163,8 +165,12 @@ class LargeGuidePerformanceTest {
             }
             assertEquals(count, repo.channels.value.count { it.sourceId == source })
             assertEquals(guideCount, repo.autoMatches.value.size)
-            report("seed", JSONObject().put("importAndMatchMs", now() - start)
-                .put("matched", repo.autoMatches.value.size).put("memory", memory()).put("peakMemory", peak.snapshot()))
+            val importMs = now() - start
+            val favorites = repo.channels.value.take(37).map { it.key }
+            runBlocking { prefs.setFavoritesIn(favorites, favorites.toSet()) }
+            assertEquals(37, runBlocking { withTimeout(60_000) { prefs.userState.first { it.favorites.size == 37 } } }.favorites.size)
+            report("seed", JSONObject().put("importAndMatchMs", importMs)
+                .put("seededFavorites", 37).put("matched", repo.autoMatches.value.size).put("memory", memory()).put("peakMemory", peak.snapshot()))
         } finally { peak.close() }
     }
 
@@ -176,6 +182,7 @@ class LargeGuidePerformanceTest {
             val sources = prefs.currentPlaylists()
             assertEquals("Run seedFixture first on a disposable emulator", 1, sources.size)
             assertEquals("$base/playlist.m3u", sources.single().url)
+            assertEquals(37, prefs.userState.first().favorites.size)
         }
         val vm = AtomicReference<LiveTvViewModel?>()
         val route = AtomicReference("")
@@ -301,14 +308,45 @@ class LargeGuidePerformanceTest {
                 fun percentile(p: Double): Any = if (frameStatus == "measured")
                     ns[(ceil(p * ns.size).toInt() - 1).coerceIn(ns.indices)] / 1_000_000.0
                     else JSONObject.NULL
-                report(label, JSONObject().put("firstRowsMs", firstRowsMs).put("firstVisibleMs", firstVisibleMs)
+                // Measure actual logo-only updates after scrolling, not just a cached helper's runtime.
+                // An off-screen channel uses a local inert URL, so this measures
+                // propagation through the production display and guide lists, not image download.
+                val navMemory = peak.snapshot()
+                val afterScroll = memory()
+                val target = model.displayChannels.value.last()
+                val targetIndex = model.displayChannels.value.lastIndex
+                val guideIndex = model.uiState.value.allVisibleChannels.indexOfFirst { it.key == target.key }
+                assertTrue(guideIndex >= 0)
+                val logoUpdates = JSONArray()
+                repeat(3) { iteration ->
+                    val logo = "$base/unused-logo-$iteration.png"
+                    val t = now()
+                    runBlocking { prefs.setChannelLogo(target.key, logo) }
+                    compose.waitUntil(60_000) {
+                        val channel = model.displayChannels.value.getOrNull(targetIndex)
+                        channel?.key == target.key && channel.logo == logo
+                    }
+                    val displayMs = now() - t
+                    compose.waitUntil(60_000) {
+                        val channel = model.uiState.value.allVisibleChannels.getOrNull(guideIndex)
+                        channel?.key == target.key && channel.logo == logo
+                    }
+                    logoUpdates.put(JSONObject().put("displayMs", displayMs).put("guideMs", now() - t))
+                }
+                runBlocking { prefs.setChannelLogo(target.key, null) }
+                compose.waitUntil(60_000) {
+                    val channel = model.uiState.value.allVisibleChannels.getOrNull(guideIndex)
+                    channel?.key == target.key && channel.logo == target.logo
+                }
+                report(label, JSONObject().put("firstRowsMs", firstRowsMs)
+                    .put("logoUpdates", logoUpdates).put("navigationPeakMemory", navMemory).put("firstVisibleMs", firstVisibleMs)
                     .put("guideVisibleMs", guideVisibleMs).put("catalogueReadyObservedMs", catalogueReadyMs).put("groupSwitches", groupTimes)
                     .put("scroll", JSONObject().put("keys", 30).put("elapsedMs", scrollMs)
                         .put("frames", ns.size).put("frameStatus", frameStatus).put("frameSource", frameSource)
                         .put("gfxFrames", gfx.size).put("frameCallbacks", callbacks.size).put("droppedMetricCallbacks", dropped.get())
                         .put("p50Ms", percentile(.5)).put("p95Ms", percentile(.95)).put("p99Ms", percentile(.99))
                         .put("over16_67Ms", if (frameStatus == "measured") ns.count { it > 16_666_667L } else JSONObject.NULL))
-                    .put("memoryBeforeScroll", before).put("memoryAfterScroll", memory())
+                    .put("memoryBeforeScroll", before).put("memoryAfterScroll", afterScroll)
                     .put("furthestVisibleChannel", visibleNumbers.maxOrNull()).put("peakMemory", peak.snapshot()))
             }
         } finally {

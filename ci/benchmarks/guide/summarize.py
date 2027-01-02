@@ -9,7 +9,7 @@ def read_case(path):
     seed = json.loads((path/"seed.json").read_text())
     runs = [json.loads((path/f"cached-{i}.json").read_text()) for i in range(1, 4)]
     identity = (seed["channels"], seed["guideChannels"], seed["groupSize"])
-    assert seed["lowRamTier"] and seed["matched"] == seed["guideChannels"]
+    assert seed["lowRamTier"] and seed["matched"] == seed["guideChannels"] and seed["seededFavorites"] == 37
     for run in runs:
         assert identity == (run["channels"], run["guideChannels"], run["groupSize"])
         assert run["lowRamTier"] and run["scroll"]["keys"] == 30
@@ -18,6 +18,7 @@ def read_case(path):
             assert run["scroll"]["frames"] >= 10
         assert run["furthestVisibleChannel"] >= 12
         assert len(run["groupSwitches"]) == 5
+        assert len(run["logoUpdates"]) == 3
     median = statistics.median
     sources = {r["scroll"]["frameSource"] for r in runs}
     frame_source = next(iter(sources)) if len(sources) == 1 and all(r["scroll"]["frameStatus"] == "measured" for r in runs) else None
@@ -30,6 +31,9 @@ def read_case(path):
         "Group state ready (ms)": median(g["stateMs"] for r in runs for g in r["groupSwitches"]),
         "Group visible (ms)": median(g["visibleMs"] for r in runs for g in r["groupSwitches"]),
         "Paced D-pad journey duration (ms)": median(r["scroll"]["elapsedMs"] for r in runs),
+        "Logo display propagation (ms)": median(u["displayMs"] for r in runs for u in r["logoUpdates"]),
+        "Logo guide propagation (ms)": median(u["guideMs"] for r in runs for u in r["logoUpdates"]),
+        "Peak navigation PSS (MiB)": max(r["navigationPeakMemory"]["peakSampledPssKb"] for r in runs)/1024,
         "Peak sampled Java heap (MiB)": max(r["peakMemory"]["peakSampledHeapKb"] for r in runs)/1024,
         "Peak sampled process PSS (MiB)": max(r["peakMemory"]["peakSampledPssKb"] for r in runs)/1024,
         "Peak import PSS (MiB)": seed["peakMemory"]["peakSampledPssKb"]/1024,
@@ -54,7 +58,7 @@ def main():
         assert identity==base_identity
     lines=["# Large IPTV guide benchmark", "", f"Fixture: {identity[0]:,} channels, {identity[1]:,} EPG matches, {identity[2]} channels/group.", "",
            "Emulator/unminified instrumented build: relative engineering measurements, not Firestick FPS or a release performance claim.",
-           "Three cached process restarts, median of measured results; peak memory is sampled, seed import is a single observation.", ""]
+           "Three cached process restarts, name sort + automatic cleanup, 37 seeded favorites, three validated logo edits per run after navigation. Medians for latency; maximum of sampled memory peaks; seed import is one observation.", ""]
     lines += [f"Candidate renderer samples per run: {candidate_counts}; metric source: {candidate_frames or 'unavailable/insufficient'}.", ""]
     if baseline:
         lines += [f"Baseline renderer samples per run: {base_counts}; metric source: {base_frames or 'unavailable/insufficient'}.", ""]

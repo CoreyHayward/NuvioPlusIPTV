@@ -1,7 +1,7 @@
 name: Large IPTV guide performance (isolated)
 on:
   push:
-    branches: [experiments/tv-guide-android-comparison]
+    branches: [experiments/tv-guide-integrated-stress]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -25,10 +25,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ram: [1536, 1024]
+        ram: [1536]
     env:
       CI_USE_DEBUG_SIGNING: 'true'
       GUIDE_RAM_MIB: ${{ matrix.ram }}
+      GUIDE_CAPTURE_TRACE: 'true'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -132,7 +133,10 @@ jobs:
           for name in ChannelSortingReuseTest LiveTvLockedGroupTest GuideListSettingsChangesTest GuideCatalogueNoopTest; do
             cp "$backup/common/$test_path/$name.kt" "app/src/test/java/$test_path/"
           done
-          ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.ui.ChannelSortingReuseTest' --tests 'com.nuvio.tv.livetv.ui.LiveTvLockedGroupTest' --tests 'com.nuvio.tv.livetv.ui.GuideListSettingsChangesTest' --tests 'com.nuvio.tv.livetv.ui.GuideCatalogueNoopTest' --stacktrace
+          mkdir -p app/src/test/java/com/nuvio/tv/livetv/home app/src/test/java/com/nuvio/tv/livetv/data
+          cp "$backup/common/com/nuvio/tv/livetv/home/HomeRowChannelsTest.kt" app/src/test/java/com/nuvio/tv/livetv/home/
+          cp "$backup/common/com/nuvio/tv/livetv/data/ChannelDisplayChangesTest.kt" app/src/test/java/com/nuvio/tv/livetv/data/
+          ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.ui.ChannelSortingReuseTest' --tests 'com.nuvio.tv.livetv.ui.LiveTvLockedGroupTest' --tests 'com.nuvio.tv.livetv.ui.GuideListSettingsChangesTest' --tests 'com.nuvio.tv.livetv.ui.GuideCatalogueNoopTest' --tests 'com.nuvio.tv.livetv.home.HomeRowChannelsTest' --tests 'com.nuvio.tv.livetv.data.ChannelDisplayChangesTest' --stacktrace
           mkdir -p out/combined-regressions
           cp app/build/test-results/testFullDebugUnitTest/TEST-*.xml out/combined-regressions/
           ./gradlew --stop
@@ -149,6 +153,7 @@ jobs:
       - name: Generate fixture and serve locally
         env:
           SIZE: ${{ inputs.fixture_size }}
+          GUIDE_NAME_PREFIX: 'UK: '
         run: |
           set -euo pipefail
           mkdir -p out
@@ -171,7 +176,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: guide-performance-results-${{ matrix.ram }}
+          name: guide-performance-stress-results-${{ matrix.ram }}
           path: out/
           if-no-files-found: warn
           retention-days: 14
