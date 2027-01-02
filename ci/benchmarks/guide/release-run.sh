@@ -97,8 +97,8 @@ run_pair() {
   mkdir -p "$tier"
   adb shell cat /proc/meminfo > "$tier/guest-memory.txt"
   adb shell getprop > "$tier/guest-properties.txt"
-  restore_install "$base" baseline "$tier"
   restore_install "$root" candidate "$tier"
+  restore_install "$base" baseline "$tier"
   python3 "$root/ci/benchmarks/guide/release-probe.py" "$tier" --summary
 }
 adb shell input keyevent 82
@@ -149,6 +149,7 @@ m=int(next(x.split()[1] for x in open(sys.argv[1]) if x.startswith("MemTotal:"))
 assert 874<=m<=1024,m
 print("Guest RAM",m,"MiB")
 PY
+[[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" == 31 ]]
 [[ "$(adb shell getprop dalvik.vm.heapsize | tr -d '\r')" == 384m ]]
 # Remove the repeatedly restarting Google-specific background packages in
 # the same controlled 1GB guest for both arms (not a stock Fire OS claim).

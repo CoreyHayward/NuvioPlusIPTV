@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Verified configuration: API36 x86_64 TV, 1536 MiB configured RAM,
-# 384 MiB real large heap; preflight run 53227027174.
+# API31 x86 TV, 1536 MiB configured RAM and 384 MiB heap.
+# API36 host emulator repeatedly segfaulted after release warm launch.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 out=$(realpath "${1:?output directory}")
@@ -8,9 +8,10 @@ mkdir -p "$out"
 export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
 mkdir -p "$ANDROID_AVD_HOME"
 sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
-image="system-images;android-36;android-tv;x86_64"
+image="system-images;android-31;android-tv;x86"
 "$sdk/sdkmanager" --install "platform-tools" "$image" --channel=0
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+adb start-server
 echo no | "$sdk/avdmanager" create avd --force -n guide_perf --package "$image" --device tv_1080p
 # vm.heapSize (not hw.heapSize) is the emulator's integer-MiB property.
 python3 - <<'PY'
@@ -73,6 +74,7 @@ for attempt in $(seq 1 100); do
   sleep 3
 done
 [[ "$ready" == true ]] || { echo "TV emulator did not remain stable"; exit 1; }
+[[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" == 31 ]] || { echo "Unexpected guest API"; exit 1; }
 echo "Guest heap: $(timeout -k 2s 10s adb shell getprop dalvik.vm.heapsize)"
 grep MemTotal "$out/device-memory.txt"
 python3 - "$out/device-memory.txt" "${GUIDE_RAM_MIB:-1536}" <<'PY'
