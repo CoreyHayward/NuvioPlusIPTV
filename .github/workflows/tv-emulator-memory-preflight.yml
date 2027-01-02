@@ -1,0 +1,92 @@
+name: TV emulator memory preflight
+on:
+  push:
+    branches: [diagnostics/tv-emulator-preflight]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 28
+            arch: x86
+            ram: 1024
+            heap: 384
+          - api: 30
+            arch: x86
+            ram: 1536
+            heap: 384
+          - api: 36
+            arch: x86_64
+            ram: 1536
+            heap: 384
+    env:
+      API: ${{ matrix.api }}
+      ARCH: ${{ matrix.arch }}
+      RAM: ${{ matrix.ram }}
+      HEAP: ${{ matrix.heap }}
+      ANDROID_AVD_HOME: /home/runner/.android/avd
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe actual guest memory without building any APK
+        run: |
+          set -euo pipefail
+          mkdir -p out "$ANDROID_AVD_HOME"
+          sudo chmod a+rw /dev/kvm
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-$API;android-tv;$ARCH"
+          "$sdk/sdkmanager" --install "$image"
+          echo no | "$sdk/avdmanager" create avd --force -n guide_probe --package "$image" --device tv_1080p
+          # AVD hardware-properties.ini defines vm.heapSize (not hw.heapSize).
+          # Override rather than append duplicate config keys.
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p=Path(os.environ['ANDROID_AVD_HOME'])/'guide_probe.avd'/'config.ini'
+          values={'hw.cpu.ncore':'2','hw.ramSize':os.environ['RAM'],'vm.heapSize':os.environ['HEAP'],'disk.dataPartition.size':'4096M'}
+          lines=[line for line in p.read_text().splitlines() if line.split('=',1)[0] not in values]
+          p.write_text('\n'.join(lines+[f'{k}={v}' for k,v in values.items()])+'\n')
+          print(p.read_text())
+          PY
+          cp "$ANDROID_AVD_HOME/guide_probe.avd/config.ini" out/avd-config.txt
+          "$ANDROID_HOME/emulator/emulator" -port 5554 -avd guide_probe -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim >out/emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
+          timeout 150 adb wait-for-device
+          ready=false
+          for _ in $(seq 1 90); do
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then ready=true; break; fi
+            sleep 2
+          done
+          [[ "$ready" == true ]]
+          adb shell getprop > out/device-properties.txt
+          adb shell cat /proc/meminfo > out/device-memory.txt
+          adb shell wm size > out/display.txt
+          adb shell wm density >> out/display.txt
+          grep -E 'MemTotal' out/device-memory.txt
+          grep -E 'dalvik.vm.heap|ro.build.type|ro.debuggable|ro.build.version.sdk' out/device-properties.txt
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          props=Path('out/device-properties.txt').read_text()
+          m=re.search(r'\[dalvik\.vm\.heapsize\]: \[(\d+)m\]',props,re.I)
+          ram=int(re.search(r'MemTotal:\s+(\d+)',Path('out/device-memory.txt').read_text()).group(1))*1024
+          heap=int(m.group(1)) if m else 0
+          # Mirror MemoryBudget's classification for this provision check only.
+          # The real instrumentation still checks Runtime.maxMemory in the actual app.
+          effective=heap//2 if heap>=512 and 0<ram<int(1.15*1024**3) else heap
+          print(f'HEAP_PREFLIGHT maxHeapMiB={heap} physicalRamMiB={ram/1024**2:.1f} budgetHeapMiB={effective} lowTier={0<effective<512}')
+          assert 0<effective<512, 'Guest is not a constrained heap target'
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tv-memory-api${{ matrix.api }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 7
