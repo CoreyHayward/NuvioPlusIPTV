@@ -87,6 +87,7 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-${{ github.sha }}
           restore-keys: |
+            Linux-guide-gradle-v1-68a1e63bbbccb691a654ecfbd87bf50b36be2c319c166d50cecb8edcc2cec02a-faab26e7245ae00a7778991cc5237c9bf3fcbad0
             Linux-guide-gradle-v1-68a1e63bbbccb691a654ecfbd87bf50b36be2c319c166d50cecb8edcc2cec02a-a2d4c4e6233908982ea938825d9dca9dc362cc25
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)

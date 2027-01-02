@@ -37,8 +37,10 @@ PY
 debug=$(find "$base/app/build/outputs/apk/full/debug" -type f -name '*.apk' | head -1)
 testapk=$(find "$base/app/build/outputs/apk/androidTest/full/debug" -type f -name '*.apk' | head -1)
 test -f "$debug" && test -f "$testapk"
-adb install -r -t "$debug"
-adb install -r -t "$testapk"
+echo "Installing seed debug APK (bounded 600s)"
+long_adb 600s install -r -t "$debug"
+echo "Installing instrumentation APK (bounded 600s)"
+long_adb 600s install -r -t "$testapk"
 runner=$(adb shell pm list instrumentation | tr -d '\r' | sed -n "s/^instrumentation:\([^ ]*\) (target=$pkg)$/\1/p")
 test -n "$runner"
 adb shell pm clear "$pkg"
@@ -78,17 +80,19 @@ restore_install() {
   "$aapt" dump badging "$apk" > "$tier/$label/badging.txt"
   grep -q "package: name='$pkg'" "$tier/$label/badging.txt"
   if grep -q 'application-debuggable' "$tier/$label/badging.txt"; then echo "Refusing debuggable APK"; exit 1; fi
-  adb install -r -t "$debug"
+  echo "Installing seed debug APK (bounded 600s)"
+  long_adb 600s install -r -t "$debug"
   adb shell pm clear "$pkg"
   adb shell -T run-as "$pkg" tar -xf - < "$archive"
-  adb install -r -t "$apk"
+  echo "Installing minified release APK (bounded 600s)"
+  long_adb 600s install -r -t "$apk"
   adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS || true
   # One identical warm profile-installation launch per arm, before cached timing.
   adb shell am start -W -n "$pkg/com.nuvio.tv.MainActivity" > "$tier/$label/profile-warm-launch.txt"
   sleep 20
   echo "Warm launch finished for $tier/$label"
   adb shell am force-stop "$pkg"
-  long_adb 300s shell cmd package compile -m speed-profile -f "$pkg" | tee "$tier/$label/compile.txt"
+  long_adb 600s shell cmd package compile -m speed-profile -f "$pkg" | tee "$tier/$label/compile.txt"
   adb shell dumpsys package dexopt > "$tier/$label/dexopt.txt" || true
   python3 "$root/ci/benchmarks/guide/release-probe.py" "$tier/$label"
 }
