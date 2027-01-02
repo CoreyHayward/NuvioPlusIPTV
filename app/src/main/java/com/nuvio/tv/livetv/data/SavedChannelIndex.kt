@@ -15,8 +15,8 @@ import java.util.UUID
 
 /** Optional trailer of the existing lineup file. Older readers stop before the trailer. */
 internal object SavedChannelIndex {
-    private const val MAGIC = 0x4e5556494f475231L
-    private const val FOOTER_BYTES = 28L
+    internal const val MAGIC = 0x4e5556494f475231L
+    internal const val FOOTER_BYTES = 28L
     private const val RUN_BYTES = 8L
     // Very large groups still use the small, already prepared soft-launch snapshot.
     private const val GROUP_READ_LIMIT = 1_200

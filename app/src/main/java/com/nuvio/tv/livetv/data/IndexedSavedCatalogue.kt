@@ -1,0 +1,304 @@
+package com.nuvio.tv.livetv.data
+
+import android.database.sqlite.SQLiteDatabase
+import com.nuvio.tv.livetv.model.ChannelSort
+import com.nuvio.tv.livetv.model.LiveChannel
+import com.nuvio.tv.livetv.ui.ChannelNameMatchers
+import com.nuvio.tv.livetv.ui.ChannelNameSort
+import java.io.BufferedInputStream
+import java.io.Closeable
+import java.io.DataInputStream
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.channels.Channels
+import java.util.UUID
+
+/**
+ * Experimental, immutable raw-lineup catalogue. The current cache remains the source of truth.
+ * SQLite retains only display/search metadata & record offsets, not URLs, DRM or request headers.
+ * Full records are read on demand through the existing codec and a bounded hot cache.
+ *
+ * This is the raw storage/query layer, NOT the profile display/visibility projection. Callers
+ * must not bypass that projection or parental controls when integrated. All methods doing IO
+ * should run off the UI thread. This class is intentionally not wired into live screens yet.
+ */
+internal class IndexedSavedCatalogue private constructor(
+    private val reader: SavedRecords,
+    private val db: SQLiteDatabase,
+    val sidecar: File,
+) : Closeable {
+    val generation: String get() = reader.generation
+    val fingerprint: String get() = reader.fingerprint
+    val size: Int get() = reader.size
+    data class Group(val id: String, val title: String, val sourceId: String, val count: Int)
+    data class Page(val rows: List<LiveChannel>, val total: Int)
+    private val hot = object : LinkedHashMap<Long, LiveChannel>(HOT_ROWS, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, LiveChannel>?): Boolean = size > HOT_ROWS
+    }
+    internal val cachedRecordCount: Int @Synchronized get() = hot.size
+
+    private fun order(sort: ChannelSort) = when (sort) {
+        ChannelSort.PLAYLIST -> "ordinal"
+        ChannelSort.NUMBER -> "number,ordinal"
+        ChannelSort.NAME -> "name_rank,ordinal"
+    }
+
+    private fun read(offset: Long): LiveChannel = hot[offset] ?: reader.at(offset).also { hot[offset] = it }
+
+    @Synchronized fun groups(): List<Group> {
+        val out = ArrayList<Group>()
+        db.rawQuery(
+            "SELECT c.group_id,c.group_title,c.source_id,g.n FROM channel c JOIN " +
+                "(SELECT group_id,MIN(ordinal) AS first,COUNT(*) AS n FROM channel GROUP BY group_id) g " +
+                "ON c.ordinal=g.first ORDER BY c.ordinal", null
+        ).use { cursor ->
+            while (cursor.moveToNext()) out += Group(cursor.getString(0), cursor.getString(1), cursor.getString(2), cursor.getInt(3))
+        }
+        return out
+    }
+
+    /** null means all channels, in the selected order. Duplicates keep their raw feed identity. */
+    @Synchronized fun page(groupId: String?, sort: ChannelSort, offset: Int, limit: Int): Page {
+        checkPage(offset, limit)
+        val where = if (groupId == null) "" else " WHERE group_id=?"
+        val filter = groupId?.let { arrayOf(it) } ?: emptyArray()
+        val total = db.rawQuery("SELECT COUNT(*) FROM channel$where", filter).use { it.moveToFirst(); it.getInt(0) }
+        val rows = ArrayList<LiveChannel>(minOf(limit, total))
+        db.rawQuery("SELECT offset FROM channel$where ORDER BY ${order(sort)} LIMIT ? OFFSET ?",
+            filter + arrayOf(limit.toString(), offset.toString())).use { cursor ->
+            while (cursor.moveToNext()) rows += read(cursor.getLong(0))
+        }
+        return Page(rows, total)
+    }
+
+    @Synchronized fun find(key: String, last: Boolean = false): LiveChannel? =
+        db.rawQuery("SELECT offset FROM channel WHERE channel_key=? ORDER BY ordinal ${if (last) "DESC" else "ASC"} LIMIT 1",
+            arrayOf(key)).use { if (it.moveToFirst()) read(it.getLong(0)) else null }
+
+    @Synchronized fun findNumber(number: Int): LiveChannel? =
+        db.rawQuery("SELECT offset FROM channel WHERE number=? ORDER BY ordinal LIMIT 1", arrayOf(number.toString()))
+            .use { if (it.moveToFirst()) read(it.getLong(0)) else null }
+
+    /** Preserve the caller's key order and duplicate policy. Visibility is applied by the caller. */
+    @Synchronized fun findKeys(keys: List<String>, last: Boolean = false): List<LiveChannel> =
+        keys.mapNotNull { find(it, last) }
+
+    /**
+     * Exact Kotlin substring semantics, including Unicode case handling. SQLite's built-in NOCASE
+     * is ASCII-only, so scan the small metadata cursor, never decode the entire playlist. Search
+     * matches by name/number precede show-only matches, with stable ordering in both partitions.
+     */
+    @Synchronized fun search(query: String, sort: ChannelSort, offset: Int, limit: Int,
+                             showKeys: Set<String> = emptySet()): Page {
+        checkPage(offset, limit)
+        val q = query.trim()
+        if (q.isEmpty()) return Page(emptyList(), 0)
+        val rows = ArrayList<LiveChannel>(limit)
+        val order = order(sort)
+        var names = 0
+        var shows = 0
+        val namedShowKeys = HashSet<String>()
+        fun matches(name: String, number: Int) = name.contains(q, ignoreCase = true) || number.toString() == q
+        db.rawQuery("SELECT name,number,channel_key,offset FROM channel ORDER BY $order", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                if (matches(cursor.getString(0), cursor.getInt(1))) {
+                    if (names >= offset && rows.size < limit) rows += read(cursor.getLong(3))
+                    names++
+                    if (showKeys.isNotEmpty() && cursor.getString(2) in showKeys) namedShowKeys += cursor.getString(2)
+                }
+            }
+        }
+        if (showKeys.isNotEmpty()) {
+            val skip = (offset - names).coerceAtLeast(0)
+            db.rawQuery("SELECT channel_key,offset FROM channel ORDER BY $order", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val key = cursor.getString(0)
+                    if (key in showKeys && key !in namedShowKeys) {
+                        if (shows >= skip && rows.size < limit) rows += read(cursor.getLong(1))
+                        shows++
+                    }
+                }
+            }
+        }
+        return Page(rows, names + shows)
+    }
+
+    @Synchronized override fun close() {
+        hot.clear()
+        try { db.close() } finally { reader.close() }
+    }
+
+    private fun checkPage(offset: Int, limit: Int) {
+        require(offset >= 0 && limit in 1..HOT_ROWS) { "Only bounded catalogue pages are supported" }
+    }
+
+    companion object {
+        const val HOT_ROWS = 128
+        private const val SCHEMA_VERSION = 1
+
+        /**
+         * A missing/stale/corrupt index never changes the original saved cache. Return null and
+         * use the legacy reader if validation or the rebuild fails. Caller controls lifecycle.
+         * Generation-specific file names keep existing readers valid during an atomic refresh.
+         */
+        @Synchronized fun open(file: File, directory: File, expectedFingerprint: String? = null): IndexedSavedCatalogue? {
+            val reader = runCatching { SavedRecords(file) }.getOrNull() ?: return null
+            try {
+                if (expectedFingerprint != null && reader.fingerprint != expectedFingerprint) {
+                    reader.close()
+                    return null
+                }
+                require(directory.isDirectory || directory.mkdirs())
+                val index = File(directory, "catalogue-$SCHEMA_VERSION-${reader.generation}.sqlite")
+                openValidated(reader, index)?.let { return it }
+                build(reader, index)
+                return openValidated(reader, index) ?: error("New catalogue failed validation")
+            } catch (error: Exception) {
+                reader.close()
+                return null
+            }
+        }
+
+        private fun openValidated(reader: SavedRecords, index: File): IndexedSavedCatalogue? {
+            if (!index.isFile) return null
+            val db = runCatching { SQLiteDatabase.openDatabase(index.path, null, SQLiteDatabase.OPEN_READONLY) }.getOrNull() ?: return null
+            try {
+                val ok = db.rawQuery("SELECT schema_version,generation,cache_length,record_count FROM metadata", null).use { cur ->
+                    cur.moveToFirst() && cur.getInt(0) == SCHEMA_VERSION && cur.getString(1) == reader.generation &&
+                        cur.getLong(2) == reader.length && cur.getInt(3) == reader.size && !cur.moveToNext()
+                }
+                if (ok) return IndexedSavedCatalogue(reader, db, index)
+            } catch (_: Exception) { /* Rebuild from original. */ }
+            db.close()
+            return null
+        }
+
+        private fun build(reader: SavedRecords, file: File) {
+            val tmp = File.createTempFile("catalogue-", ".tmp", file.parentFile)
+            try {
+                val db = SQLiteDatabase.openOrCreateDatabase(tmp, null)
+                try {
+                    db.execSQL("CREATE TABLE metadata(schema_version INTEGER NOT NULL,generation TEXT NOT NULL,cache_length INTEGER NOT NULL,record_count INTEGER NOT NULL)")
+                    db.execSQL("CREATE TABLE channel(ordinal INTEGER PRIMARY KEY,offset INTEGER NOT NULL,channel_key TEXT NOT NULL,source_id TEXT NOT NULL,group_id TEXT NOT NULL,group_title TEXT NOT NULL,name TEXT NOT NULL,number INTEGER NOT NULL,name_rank INTEGER NOT NULL)")
+                    // Sort only compact name keys, once. Do not populate the app-wide name cache.
+                    val names = ArrayList<String>(reader.size)
+                    val matchers = ChannelNameMatchers()
+                    db.beginTransaction()
+                    try {
+                        db.compileStatement("INSERT INTO channel VALUES(?,?,?,?,?,?,?,?,?)").use { insert ->
+                            reader.forEach { ordinal, at, row ->
+                                insert.clearBindings()
+                                insert.bindLong(1, ordinal.toLong())
+                                insert.bindLong(2, at)
+                                insert.bindString(3, row.key)
+                                insert.bindString(4, row.sourceId)
+                                insert.bindString(5, row.groupId)
+                                insert.bindString(6, row.group)
+                                insert.bindString(7, row.name)
+                                insert.bindLong(8, row.number.toLong())
+                                insert.bindLong(9, 0)
+                                insert.executeInsert()
+                                names += ChannelNameSort.uncachedKey(row.name, matchers)
+                            }
+                        }
+                        val ranked = names.indices.sortedWith { a, b ->
+                            val c = ChannelNameSort.compareNatural(names[a], names[b])
+                            if (c != 0) c else a.compareTo(b)
+                        }
+                        db.compileStatement("UPDATE channel SET name_rank=? WHERE ordinal=?").use { update ->
+                            ranked.forEachIndexed { rank, row ->
+                                update.bindLong(1, rank.toLong()); update.bindLong(2, row.toLong()); update.executeUpdateDelete()
+                            }
+                        }
+                        db.execSQL("CREATE INDEX channel_key_index ON channel(channel_key,ordinal)")
+                        db.execSQL("CREATE INDEX channel_number_index ON channel(number,ordinal)")
+                        db.execSQL("CREATE INDEX channel_name_index ON channel(name_rank,ordinal)")
+                        db.execSQL("CREATE INDEX channel_group_index ON channel(group_id,ordinal)")
+                        db.execSQL("CREATE INDEX channel_group_name_index ON channel(group_id,name_rank,ordinal)")
+                        db.execSQL("CREATE INDEX channel_group_number_index ON channel(group_id,number,ordinal)")
+                        db.execSQL("INSERT INTO metadata VALUES(?,?,?,?)", arrayOf(SCHEMA_VERSION,reader.generation,reader.length,reader.size))
+                        db.setTransactionSuccessful()
+                    } finally { db.endTransaction() }
+                } finally { db.close() }
+                // Keep the existing valid index until a complete replacement is ready.
+                check(tmp.renameTo(file)) { "Could not publish complete catalogue" }
+            } finally {
+                tmp.delete()
+                File(tmp.path + "-journal").delete()
+            }
+        }
+    }
+}
+
+/** One descriptor stays bound to the original lineup inode across atomic cache replacement. */
+internal class SavedRecords(file: File) : Closeable {
+    private val input = RandomAccessFile(file, "r")
+    private val stream = object : BufferedInputStream(Channels.newInputStream(input.channel), 64 * 1024) {
+        fun offset(): Long = input.filePointer - (count - pos)
+        fun seek(offset: Long) {
+            input.seek(offset)
+            pos = 0; count = 0; markpos = -1
+        }
+    }
+    private val data = DataInputStream(stream)
+    val length: Long = input.length()
+    val generation: String
+    val fingerprint: String
+    val size: Int
+    private val version: Int
+    private val strings: Array<String>
+    private val start: Long
+    private val end: Long
+
+    init {
+        try {
+            val footer = length - SavedChannelIndex.FOOTER_BYTES
+            require(footer > 0)
+            stream.seek(footer)
+            require(data.readLong() == SavedChannelIndex.MAGIC)
+            end = data.readInt().toLong()
+            require(end in 1 until footer)
+            generation = UUID(data.readLong(), data.readLong()).toString()
+            stream.seek(0)
+            fingerprint = data.readUTF()
+            version = fingerprint.substringBefore('|').toInt()
+            require(version == CHANNELS_CACHE_VERSION)
+            val sources = data.readInt()
+            require(sources in 0..100_000)
+            repeat(sources) {
+                data.readUTF()
+                val urls = data.readInt()
+                require(urls in 0..100_000)
+                repeat(urls) { data.readUTF() }
+            }
+            val n = data.readInt()
+            require(n >= 0 && n <= (end - stream.offset()) / 2)
+            strings = Array(n) { data.readUTF() }
+            size = data.readInt()
+            start = stream.offset()
+            require(size > 0 && start < end && size <= (end - start) / 32)
+        } catch (e: Exception) {
+            input.close()
+            throw e
+        }
+    }
+
+    fun at(offset: Long): LiveChannel {
+        require(offset in start until end)
+        stream.seek(offset)
+        return readSavedChannel(data, strings, version).also { require(stream.offset() <= end) }
+    }
+
+    fun forEach(consume: (Int, Long, LiveChannel) -> Unit) {
+        stream.seek(start)
+        val sharing = ChannelValueSharing()
+        repeat(size) { ordinal ->
+            val offset = stream.offset()
+            require(offset in start until end)
+            consume(ordinal, offset, readSavedChannel(data, strings, version, sharing))
+        }
+        require(stream.offset() == end)
+    }
+
+    override fun close() = input.close()
+}

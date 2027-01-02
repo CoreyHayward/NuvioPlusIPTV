@@ -25,17 +25,21 @@ internal object ChannelNameSort {
 
     private fun key(name: String, matchers: ChannelNameMatchers?): String {
         KEYS[name]?.let { return it }
+        val key = uncachedKey(name, matchers)
+        if (KEYS.size > MAX_KEYS) KEYS.clear()
+        KEYS[name] = key
+        return key
+    }
+
+    /** Disk index construction must not retain a second full set of channel names. */
+    internal fun uncachedKey(name: String, matchers: ChannelNameMatchers? = null): String {
         val folded = if (name.all { it.code < 0x80 }) name
         else {
             val decomposed = Normalizer.normalize(foldFancy(name), Normalizer.Form.NFD)
             matchers?.forText(MARKS, decomposed)?.replaceAll("") ?: decomposed.replace(MARKS, "")
         }
         val plain = folded.lowercase()
-        val key = stripLeadingTags(plain).ifEmpty { plain.trim() }
-        // Guide rebuilds sort the same names again and again; big playlists stay well under the cap.
-        if (KEYS.size > MAX_KEYS) KEYS.clear()
-        KEYS[name] = key
-        return key
+        return stripLeadingTags(plain).ifEmpty { plain.trim() }
     }
 
     private const val MAX_KEYS = 150_000

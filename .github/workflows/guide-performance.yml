@@ -1,7 +1,7 @@
-name: Large IPTV guide performance (isolated)
+name: Disk-backed catalogue storage performance (isolated)
 on:
   push:
-    branches: [diagnostics/tv-guide-performance]
+    branches: [experiments/tv-disk-backed-catalogue]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 150
     env:
       CI_USE_DEBUG_SIGNING: 'true'
+      GUIDE_RAM_MIB: 1024
+      GUIDE_LEAN_EMULATOR: 'true'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,7 +72,7 @@ jobs:
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:
-          BASE_SHA: ${{ inputs.baseline_sha }}
+          BASE_SHA: ""
         run: |
           set -euo pipefail
           # The benchmark is self-contained. Existing upstream AndroidTest sources
@@ -90,6 +92,7 @@ jobs:
             trap restore_sources EXIT
             mkdir -p "$(dirname "$test_src/$bench")"
             cp "$backup/original/$bench" "$test_src/$bench"
+            cp "$backup/original/com/nuvio/tv/livetv/perf/DiskCataloguePerformanceTest.kt" "$(dirname "$test_src/$bench")/"
             chmod +x gradlew
             ./gradlew :app:assembleFullDebug :app:assembleFullDebugAndroidTest -PprCi=true -Pdebuggable=true --build-cache --stacktrace
           )
@@ -135,12 +138,12 @@ jobs:
         run: bash ci/benchmarks/guide/start-emulator.sh out
       - name: Summarise verified measurements
         run: |
-          python3 ci/benchmarks/guide/summarize.py out | tee out/summary.md
+          python3 ci/benchmarks/guide/summarize-catalogue.py out | tee out/summary.md
           cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: guide-performance-results
+          name: indexed-catalogue-storage-results
           path: out/
           if-no-files-found: warn
           retention-days: 14
