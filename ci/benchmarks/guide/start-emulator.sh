@@ -22,18 +22,24 @@ lines=[line for line in p.read_text().splitlines() if line.split('=',1)[0] not i
 p.write_text('\n'.join(lines+[f'{k}={v}' for k,v in values.items()])+'\n')
 PY
 cp "$ANDROID_AVD_HOME/guide_perf.avd/config.ini" "$out/avd-config.txt"
-"$ANDROID_HOME/emulator/emulator" -port 5554 -avd guide_perf -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim >"$out/emulator.log" 2>&1 &
+"$ANDROID_HOME/emulator/emulator" -port 5554 -avd guide_perf -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim >"$out/emulator.log" 2>&1 &
 emulator_pid=$!
 # A boot_completed flag is not enough: the device can briefly drop off ADB
 # during the launcher/package startup. Require consecutive usable shell reads
 # before running any assertion or installing an APK. Bound diagnostics as well.
 export ANDROID_SERIAL=emulator-5554
+# Periodic host-side state distinguishes a host OOM from a guest/app crash.
+(while kill -0 "$emulator_pid" 2>/dev/null; do date -u +%FT%TZ; free -m; ps -o pid,stat,rss,etime,cmd -p "$emulator_pid"; sleep 20; done) > "$out/host-memory.txt" 2>&1 &
+host_sampler=$!
 cleanup() {
   status=$?
   trap - EXIT
+  kill "$host_sampler" 2>/dev/null || true
   if (( status != 0 )); then
     printf 'Exit %s; emulator PID %s\n' "$status" "$emulator_pid" >> "$out/emulator-diagnostics.txt"
     ps -o pid,stat,rss,etime,cmd -p "$emulator_pid" >> "$out/emulator-diagnostics.txt" 2>&1 || true
+    free -m >> "$out/emulator-diagnostics.txt" 2>&1 || true
+    timeout -k 2s 8s sudo dmesg | grep -Ei 'oom-kill|out of memory|killed process|segfault' | tail -40 >> "$out/emulator-diagnostics.txt" || true
     timeout -k 5s 15s adb devices -l >> "$out/emulator-diagnostics.txt" 2>&1 || true
     timeout -k 5s 15s adb logcat -d -t 3000 > "$out/device-final-log.txt" 2>&1 || true
   fi

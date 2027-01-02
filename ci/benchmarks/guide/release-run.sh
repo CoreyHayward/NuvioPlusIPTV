@@ -120,7 +120,7 @@ done
 sleep 3
 sed -i 's/^hw.ramSize=.*/hw.ramSize=1024/' "$ANDROID_AVD_HOME/guide_perf.avd/config.ini"
 cp "$ANDROID_AVD_HOME/guide_perf.avd/config.ini" "$out/avd-config-1024.txt"
-"$ANDROID_HOME/emulator/emulator" -port 5554 -avd guide_perf -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim > "$out/emulator-1024.log" 2>&1 &
+"$ANDROID_HOME/emulator/emulator" -port 5554 -avd guide_perf -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim > "$out/emulator-1024.log" 2>&1 &
 second_pid=$!
 ready=false
 stable=0
