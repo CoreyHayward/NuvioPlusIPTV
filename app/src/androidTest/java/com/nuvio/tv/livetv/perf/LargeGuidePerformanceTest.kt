@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Debug
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.FrameMetrics
 import android.view.KeyEvent
@@ -104,6 +105,24 @@ class LargeGuidePerformanceTest {
         }, "guide-perf-memory").apply { isDaemon = true; start() }
         fun snapshot() = JSONObject().put("peakSampledHeapKb", peakHeapKb.get()).put("peakSampledPssKb", peakPssKb.get())
         override fun close() { thread.interrupt(); thread.join(5_000) }
+    }
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText() }
+
+    // gfxinfo is collected from Android's renderer, not the Compose test clock.
+    // The reset immediately before the D-pad burst excludes launch and group setup.
+    private fun gfxFrames(dump: String): List<Long> {
+        var header: List<String> = emptyList()
+        return dump.lineSequence().mapNotNull { line ->
+            val parts = line.trim().split(',')
+            if (parts.firstOrNull() == "Flags") { header = parts; return@mapNotNull null }
+            if (line.contains("---PROFILEDATA---")) { header = emptyList(); return@mapNotNull null }
+            if (header.isEmpty() || parts.size < header.size - 1 || parts.firstOrNull() != "0") return@mapNotNull null
+            val intended = parts.getOrNull(header.indexOf("IntendedVsync"))?.toLongOrNull() ?: return@mapNotNull null
+            val complete = parts.getOrNull(header.indexOf("FrameCompleted"))?.toLongOrNull() ?: return@mapNotNull null
+            (complete - intended).takeIf { intended > 0 && it in 1..10_000_000_000L }
+        }.sorted().toList()
     }
     private fun report(name: String, data: JSONObject) {
         val file = File(requireNotNull(context.getExternalFilesDir(null)), "guide-perf-$name.json")
@@ -247,6 +266,7 @@ class LargeGuidePerformanceTest {
                 val before = memory()
                 // Measure only the D-pad burst, excluding test setup and its semantic assertions.
                 scenario.onActivity { it.window.addOnFrameMetricsAvailableListener(listener, Handler(frameThread.looper)); attached = true }
+                shell("dumpsys gfxinfo "+context.packageName+" reset")
                 val scrollStart = now()
                 repeat(30) {
                     instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -254,6 +274,10 @@ class LargeGuidePerformanceTest {
                 }
                 compose.waitForIdle()
                 val scrollMs = now() - scrollStart
+                // Drain the renderer callback queue before detaching the listener.
+                Thread.sleep(300)
+                val gfxDump = shell("dumpsys gfxinfo "+context.packageName+" framestats")
+                File(requireNotNull(context.getExternalFilesDir(null)), "guide-perf-$label-gfxinfo.txt").writeText(gfxDump)
                 scenario.onActivity { it.window.removeOnFrameMetricsAvailableListener(listener); attached = false }
                 // Do not pass a benchmark that merely navigated the toolbar or stayed on the first row.
                 val visibleNumbers = compose.onAllNodes(hasText("Perf Channel ", substring = true), useUnmergedTree = true)
@@ -262,13 +286,17 @@ class LargeGuidePerformanceTest {
                             .mapNotNull { Regex("Perf Channel (\\d{6})").find(it.text)?.groupValues?.get(1)?.toInt() }
                     }
                 assertTrue("D-pad did not scroll the guide: $visibleNumbers", visibleNumbers.any { it >= 12 })
-                val ns = synchronized(frames) { frames.filter { it > 0 }.sorted() }
-                assertTrue("No usable frame samples", ns.size >= 10)
+                val callbacks = synchronized(frames) { frames.filter { it > 0 }.sorted() }
+                val gfx = gfxFrames(gfxDump)
+                val ns = if (gfx.size >= 10) gfx else callbacks
+                val frameSource = if (gfx.size >= 10) "gfxinfo" else "FrameMetrics"
+                android.util.Log.i("GuidePerf", "navigation verified firstRowsMs=$firstRowsMs firstVisibleMs=$firstVisibleMs guideVisibleMs=$guideVisibleMs catalogueReadyMs=$catalogueReadyMs groups=$groupTimes scrollMs=$scrollMs furthest=${visibleNumbers.maxOrNull()} gfxFrames=${gfx.size} frameCallbacks=${callbacks.size}")
+                assertTrue("No usable frame samples: gfxinfo=${gfx.size}, FrameMetrics=${callbacks.size}", ns.size >= 10)
                 fun percentile(p: Double) = ns[(ceil(p * ns.size).toInt() - 1).coerceIn(ns.indices)] / 1_000_000.0
                 report(label, JSONObject().put("firstRowsMs", firstRowsMs).put("firstVisibleMs", firstVisibleMs)
                     .put("guideVisibleMs", guideVisibleMs).put("catalogueReadyObservedMs", catalogueReadyMs).put("groupSwitches", groupTimes)
                     .put("scroll", JSONObject().put("keys", 30).put("elapsedMs", scrollMs)
-                        .put("frames", ns.size).put("droppedMetricCallbacks", dropped.get())
+                        .put("frames", ns.size).put("frameSource", frameSource).put("droppedMetricCallbacks", dropped.get())
                         .put("p50Ms", percentile(.5)).put("p95Ms", percentile(.95)).put("p99Ms", percentile(.99))
                         .put("over16_67Ms", ns.count { it > 16_666_667L }))
                     .put("memoryBeforeScroll", before).put("memoryAfterScroll", memory())
