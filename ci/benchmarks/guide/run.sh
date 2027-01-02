@@ -30,6 +30,7 @@ run_one() {
   testapk=$(find "$checkout/app/build/outputs/apk/androidTest/full/debug" -type f -name '*.apk' | head -1)
   test -f "$app" && test -f "$testapk"
   git -C "$checkout" rev-parse HEAD > "$out/$label/source-commit.txt"
+  sha256sum "$checkout/app/src/androidTest/java/com/nuvio/tv/livetv/perf/LargeGuidePerformanceTest.kt" | cut -d' ' -f1 > "$out/$label/instrumentation-sha256.txt"
   adb install -r -t "$app"
   adb install -r -t "$testapk"
   runner=$(adb shell pm list instrumentation | tr -d '\r' | sed -n "s/^instrumentation:\([^ ]*\) (target=$pkg)$/\1/p")
@@ -47,13 +48,16 @@ run_one() {
     path="/sdcard/Android/data/$pkg/files/guide-perf-$result.json"
     adb pull "$path" "$out/$label/$result.json"
     python3 -m json.tool "$out/$label/$result.json"
+    if [[ "$method" == cachedGuideNavigation ]]; then
+      adb pull "/sdcard/Android/data/$pkg/files/guide-perf-$result-gfxinfo.txt" "$out/$label/$result-gfxinfo.txt" || true
+    fi
   }
   run_test seedFixture seed
   for i in 1 2 3; do
     run_test cachedGuideNavigation "cached-$i"
   done
   # Separate traced pass: never include its timings in the three measured iterations.
-  if adb shell command -v perfetto >/dev/null 2>&1; then
+  if [[ "${GUIDE_CAPTURE_TRACE:-false}" == true ]] && adb shell command -v perfetto >/dev/null 2>&1; then
     trace="/data/misc/perfetto-traces/guide-perf-$label.perfetto-trace"
     adb shell perfetto --txt -c - -o "$trace" < "$root/ci/benchmarks/guide/trace.pbtxt" > "$out/$label/perfetto.log" 2>&1 &
     trace_job=$!

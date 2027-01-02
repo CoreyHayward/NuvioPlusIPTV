@@ -17,7 +17,7 @@ python3 - <<'PY'
 import os
 from pathlib import Path
 p=Path(os.environ['ANDROID_AVD_HOME'])/'guide_perf.avd'/'config.ini'
-values={'hw.cpu.ncore':'2','hw.ramSize':'1536','vm.heapSize':'384','disk.dataPartition.size':'4096M'}
+values={'hw.cpu.ncore':'2','hw.ramSize':os.environ.get('GUIDE_RAM_MIB', '1536'),'vm.heapSize':'384','disk.dataPartition.size':'4096M'}
 lines=[line for line in p.read_text().splitlines() if line.split('=',1)[0] not in values]
 p.write_text('\n'.join(lines+[f'{k}={v}' for k,v in values.items()])+'\n')
 PY
@@ -36,5 +36,12 @@ adb shell getprop > "$out/device-properties.txt"
 adb shell cat /proc/meminfo > "$out/device-memory.txt"
 echo "Guest heap: $(adb shell getprop dalvik.vm.heapsize)"
 grep MemTotal "$out/device-memory.txt"
+python3 - "$out/device-memory.txt" "${GUIDE_RAM_MIB:-1536}" <<'PY'
+import sys
+mem = int(next(line.split()[1] for line in open(sys.argv[1]) if line.startswith('MemTotal:'))) / 1024
+configured = int(sys.argv[2])
+assert configured in (1024, 1536) and configured - 150 <= mem <= configured, (configured, mem)
+print(f"Verified guest RAM: {mem:.1f} MiB (configured {configured})")
+PY
 [[ "$(adb shell getprop dalvik.vm.heapsize | tr -d '\r')" == 384m ]] || { echo "Unexpected guest heap"; exit 1; }
 bash "$root/ci/benchmarks/guide/run.sh" "$out"
