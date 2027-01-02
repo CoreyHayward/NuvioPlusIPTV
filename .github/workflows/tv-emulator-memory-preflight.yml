@@ -13,17 +13,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - api: 28
-            arch: x86
+          - api: 36
+            arch: x86_64
             ram: 1024
-            heap: 384
-          - api: 30
-            arch: x86
-            ram: 1536
             heap: 384
           - api: 36
             arch: x86_64
             ram: 1536
+            heap: 384
+          - api: 36
+            arch: x86_64
+            ram: 2048
             heap: 384
     env:
       API: ${{ matrix.api }}
@@ -40,7 +40,10 @@ jobs:
           sudo chmod a+rw /dev/kvm
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
           image="system-images;android-$API;android-tv;$ARCH"
-          "$sdk/sdkmanager" --install "$image"
+          "$sdk/sdkmanager" --install "platform-tools" "$image" --channel=0
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          command -v adb
+          adb version
           echo no | "$sdk/avdmanager" create avd --force -n guide_probe --package "$image" --device tv_1080p
           # AVD hardware-properties.ini defines vm.heapSize (not hw.heapSize).
           # Override rather than append duplicate config keys.
@@ -86,7 +89,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: tv-memory-api${{ matrix.api }}
+          name: tv-memory-api${{ matrix.api }}-ram${{ matrix.ram }}
           path: out/
           if-no-files-found: warn
           retention-days: 7
