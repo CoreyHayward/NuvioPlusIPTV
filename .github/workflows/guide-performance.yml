@@ -1,4 +1,4 @@
-name: API28 low-memory indexed guide comparison (isolated)
+name: API25 low-memory indexed guide comparison (isolated)
 on:
   push:
     branches: [experiments/tv-indexed-catalogue-api28]
@@ -59,9 +59,9 @@ jobs:
           else
             echo '::warning::KVM device absent; emulator runner will detect whether software emulation is available.'
           fi
-      - name: Verify API28 TV image availability
+      - name: Verify API25 TV image availability
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "system-images;android-28;android-tv;x86" "emulator" "platform-tools"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "system-images;android-25;android-tv;x86" "emulator" "platform-tools"
       - name: Restore Gradle dependency and task caches
         id: gradle-cache
         uses: actions/cache/restore@v4
@@ -151,7 +151,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: api28-indexed-guide-results
+          name: api25-indexed-guide-results
           path: out/
           if-no-files-found: warn
           retention-days: 14
