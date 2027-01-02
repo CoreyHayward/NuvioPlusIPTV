@@ -1,7 +1,7 @@
 name: Large IPTV guide performance (isolated)
 on:
   push:
-    branches: [diagnostics/tv-guide-performance]
+    branches: [experiments/tv-guide-android-comparison]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -22,8 +22,13 @@ jobs:
   guide:
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        ram: [1536, 1024]
     env:
       CI_USE_DEBUG_SIGNING: 'true'
+      GUIDE_RAM_MIB: ${{ matrix.ram }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,7 +75,7 @@ jobs:
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:
-          BASE_SHA: ${{ inputs.baseline_sha }}
+          BASE_SHA: ${{ inputs.baseline_sha || 'a320e4c6ee332a1810fe64d1d39c7baebdf18b62' }}
         run: |
           set -euo pipefail
           # The benchmark is self-contained. Existing upstream AndroidTest sources
@@ -100,10 +105,36 @@ jobs:
             test ! -e "$base"
             git worktree add --detach "$base" "$BASE_SHA"
             test -f "$base/app/src/androidTest/java/com/nuvio/tv/livetv/perf/LargeGuidePerformanceTest.kt"
+            # Run the exact same instrumentation in both arms; only the production sources differ.
+            bench=app/src/androidTest/java/com/nuvio/tv/livetv/perf/LargeGuidePerformanceTest.kt
+            cp "$GITHUB_WORKSPACE/$bench" "$base/$bench"
+            cmp "$GITHUB_WORKSPACE/$bench" "$base/$bench"
             build "$base"
             echo "GUIDE_BASE_WORKTREE=$base" >> "$GITHUB_ENV"
           fi
           build "$GITHUB_WORKSPACE"
+          ./gradlew --stop
+      - name: Verify combined focused regressions
+        if: matrix.ram == 1536
+        run: |
+          set -euo pipefail
+          backup=$(mktemp -d "$RUNNER_TEMP/guide-combined-regressions.XXXXXX")
+          mv app/src/test/java "$backup/common"
+          mv app/src/testFull/java "$backup/full"
+          restore() {
+            mv app/src/test/java "$backup/focused"
+            mv "$backup/common" app/src/test/java
+            mv "$backup/full" app/src/testFull/java
+          }
+          trap restore EXIT
+          test_path=com/nuvio/tv/livetv/ui
+          mkdir -p "app/src/test/java/$test_path"
+          for name in ChannelSortingReuseTest LiveTvLockedGroupTest GuideListSettingsChangesTest GuideCatalogueNoopTest; do
+            cp "$backup/common/$test_path/$name.kt" "app/src/test/java/$test_path/"
+          done
+          ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.ui.ChannelSortingReuseTest' --tests 'com.nuvio.tv.livetv.ui.LiveTvLockedGroupTest' --tests 'com.nuvio.tv.livetv.ui.GuideListSettingsChangesTest' --tests 'com.nuvio.tv.livetv.ui.GuideCatalogueNoopTest' --stacktrace
+          mkdir -p out/combined-regressions
+          cp app/build/test-results/testFullDebugUnitTest/TEST-*.xml out/combined-regressions/
           ./gradlew --stop
       - name: Save Gradle caches before emulator testing
         if: steps.gradle-cache.outputs.cache-hit != 'true'
@@ -140,7 +171,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: guide-performance-results
+          name: guide-performance-results-${{ matrix.ram }}
           path: out/
           if-no-files-found: warn
           retention-days: 14

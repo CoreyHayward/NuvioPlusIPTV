@@ -270,7 +270,11 @@ class LargeGuidePerformanceTest {
                 val scrollStart = now()
                 repeat(30) {
                     instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-                    Thread.sleep(50)
+                    // Let each real D-pad event settle before sending the next one;
+                    // otherwise the test clock can coalesce 30 inputs into only a few frames.
+                    compose.waitForIdle()
+                    instrumentation.waitForIdleSync()
+                    Thread.sleep(75)
                 }
                 compose.waitForIdle()
                 val scrollMs = now() - scrollStart
@@ -291,14 +295,19 @@ class LargeGuidePerformanceTest {
                 val ns = if (gfx.size >= 10) gfx else callbacks
                 val frameSource = if (gfx.size >= 10) "gfxinfo" else "FrameMetrics"
                 android.util.Log.i("GuidePerf", "navigation verified firstRowsMs=$firstRowsMs firstVisibleMs=$firstVisibleMs guideVisibleMs=$guideVisibleMs catalogueReadyMs=$catalogueReadyMs groups=$groupTimes scrollMs=$scrollMs furthest=${visibleNumbers.maxOrNull()} gfxFrames=${gfx.size} frameCallbacks=${callbacks.size}")
-                assertTrue("No usable frame samples: gfxinfo=${gfx.size}, FrameMetrics=${callbacks.size}", ns.size >= 10)
-                fun percentile(p: Double) = ns[(ceil(p * ns.size).toInt() - 1).coerceIn(ns.indices)] / 1_000_000.0
+                // Navigation and memory remain valid if the emulator renderer exposes
+                // too few frames. Mark frame percentiles unavailable, never invent them.
+                val frameStatus = if (ns.size >= 10) "measured" else "insufficient"
+                fun percentile(p: Double): Any = if (frameStatus == "measured")
+                    ns[(ceil(p * ns.size).toInt() - 1).coerceIn(ns.indices)] / 1_000_000.0
+                    else JSONObject.NULL
                 report(label, JSONObject().put("firstRowsMs", firstRowsMs).put("firstVisibleMs", firstVisibleMs)
                     .put("guideVisibleMs", guideVisibleMs).put("catalogueReadyObservedMs", catalogueReadyMs).put("groupSwitches", groupTimes)
                     .put("scroll", JSONObject().put("keys", 30).put("elapsedMs", scrollMs)
-                        .put("frames", ns.size).put("frameSource", frameSource).put("droppedMetricCallbacks", dropped.get())
+                        .put("frames", ns.size).put("frameStatus", frameStatus).put("frameSource", frameSource)
+                        .put("gfxFrames", gfx.size).put("frameCallbacks", callbacks.size).put("droppedMetricCallbacks", dropped.get())
                         .put("p50Ms", percentile(.5)).put("p95Ms", percentile(.95)).put("p99Ms", percentile(.99))
-                        .put("over16_67Ms", ns.count { it > 16_666_667L }))
+                        .put("over16_67Ms", if (frameStatus == "measured") ns.count { it > 16_666_667L } else JSONObject.NULL))
                     .put("memoryBeforeScroll", before).put("memoryAfterScroll", memory())
                     .put("furthestVisibleChannel", visibleNumbers.maxOrNull()).put("peakMemory", peak.snapshot()))
             }

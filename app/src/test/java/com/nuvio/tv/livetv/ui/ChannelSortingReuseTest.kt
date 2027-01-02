@@ -162,4 +162,44 @@ class ChannelSortingReuseTest {
         assertNotSame(first.channels, current.channels)
         assertEquals(listOf("b", "a"), keys(first.channels))
     }
+
+    @Test
+    fun `ordinary group switches index a large lineup once and keep playlist order`() {
+        val channels = (0 until 60_000).map { i ->
+            channel("c$i", "Channel $i", i + 1, "g${i % 120}")
+        }
+        var reads = 0
+        val counted = object : AbstractList<LiveChannel>() {
+            override val size: Int get() = channels.size
+            override fun get(index: Int): LiveChannel {
+                reads++
+                return channels[index]
+            }
+        }
+        val lists = prepareGuideLists(counted, LiveUserState(), LiveTvSettings(channelSort = ChannelSort.PLAYLIST))
+        val first = lists.select("g0", "", true, true, emptySet())
+        assertEquals(keys(channels.filter { it.groupId == "g0" }), keys(first.channels))
+        val afterFirst = reads
+        for (group in listOf("g1", "g119", "g42", "g0", "g1")) {
+            val result = lists.select(group, "", true, true, emptySet())
+            assertEquals(keys(channels.filter { it.groupId == group }), keys(result.channels))
+            assertSame(counted, result.allVisibleChannels)
+            result.channels.forEach { assertSame(channels[it.number - 1], it) }
+        }
+        assertEquals("Subsequent group switches must not read the full lineup", afterFirst, reads)
+    }
+
+    @Test
+    fun `a new group index reflects hidden channels and parental settings`() {
+        val input = listOf(channel("a", group = "one"), channel("b", group = "two"),
+            channel("c", group = "one"), channel("d", group = "two"))
+        val settings = LiveTvSettings(channelSort = ChannelSort.PLAYLIST, parentalPin = "1234")
+        val first = prepareGuideLists(input, LiveUserState(), settings)
+        assertEquals(listOf("a", "c"), keys(first.select("one", "", true, true, emptySet()).channels))
+        val changed = prepareGuideLists(input, LiveUserState(hiddenChannels = setOf("c"), lockedGroups = setOf("two")), settings)
+        assertEquals(listOf("a"), keys(changed.select("one", "", true, true, emptySet()).channels))
+        assertTrue(changed.select("two", "", true, true, emptySet()).channels.isEmpty())
+        assertEquals(listOf("a", "c"), keys(first.select("one", "", true, true, emptySet()).channels))
+    }
+
 }
