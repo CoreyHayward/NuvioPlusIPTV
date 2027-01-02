@@ -216,7 +216,7 @@ internal class IndexedSavedCatalogue private constructor(
                         db.execSQL("CREATE INDEX channel_group_index ON channel(group_id,ordinal)")
                         db.execSQL("CREATE INDEX channel_group_name_index ON channel(group_id,name_rank,ordinal)")
                         db.execSQL("CREATE INDEX channel_group_number_index ON channel(group_id,number,ordinal)")
-                        db.execSQL("INSERT INTO metadata VALUES(?,?,?,?)", arrayOf(SCHEMA_VERSION,reader.generation,reader.length,reader.size))
+                        db.execSQL("INSERT INTO metadata VALUES(?,?,?,?)", arrayOf<Any>(SCHEMA_VERSION,reader.generation,reader.length,reader.size))
                         db.setTransactionSuccessful()
                     } finally { db.endTransaction() }
                 } finally { db.close() }
