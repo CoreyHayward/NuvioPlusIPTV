@@ -1,4 +1,3 @@
-sed: -e expression #1, char 42: unknown option to `s'
 #!/usr/bin/env bash
 # Separate older Android TV API25 x86 image, same 1024 MiB and 384 MiB heap assertions.
 set -euo pipefail
@@ -9,7 +8,7 @@ export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
 mkdir -p "$ANDROID_AVD_HOME"
 sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
 image="system-images;android-25;android-tv;x86"
-"$sdk/sdkmanager" --install "platform-tools" "$image" --channel=0
+"$sdk/sdkmanager" --install "platform-tools" "emulator" "$image" --channel=0
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 timeout -k 3s 20s adb start-server
 echo no | "$sdk/avdmanager" create avd --force -n guide_perf --package "$image" --device tv_1080p
@@ -29,6 +28,9 @@ emulator_pid=$!
 # during the launcher/package startup. Require consecutive usable shell reads
 # before running any assertion or installing an APK. Bound diagnostics as well.
 export ANDROID_SERIAL=emulator-5554
+# Even with boot_completed, old TV guests can stop responding during startup.
+# Bound every preflight shell/diagnostic; fail rather than hang for the job timeout.
+adb() { timeout -k 3s 30s "$ANDROID_HOME/platform-tools/adb" "$@"; }
 cleanup() {
   status=$?
   trap - EXIT
@@ -100,7 +102,18 @@ if [[ "${GUIDE_LEAN_EMULATOR:-false}" == true ]]; then
     fi
   done
   sleep 15
-  adb shell cat /proc/meminfo > "$out/lean-idle-memory.txt"
-  adb shell dumpsys meminfo > "$out/lean-idle-process-memory.txt"
+  ready=false
+  for attempt in 1 2 3; do
+    if adb shell cat /proc/meminfo > "$out/lean-idle-memory.txt" && grep -q '^MemTotal:' "$out/lean-idle-memory.txt"; then
+      ready=true
+      break
+    fi
+    echo "Lean guest read failed attempt $attempt" >> "$out/adb-readiness.log"
+    sleep 3
+  done
+  [[ "$ready" == true ]] || { echo "Lean guest stopped responding before fixture"; exit 1; }
+  # Optional diagnostic, not a measurement; a stalled global dumpsys must not
+  # stop the actual sample once the verified guest is responsive.
+  adb shell dumpsys meminfo > "$out/lean-idle-process-memory.txt" || echo "Global meminfo diagnostic timed out" >> "$out/adb-readiness.log"
 fi
 bash "$root/ci/benchmarks/guide/run.sh" "$out"

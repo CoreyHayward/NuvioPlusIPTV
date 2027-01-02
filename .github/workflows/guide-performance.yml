@@ -77,7 +77,15 @@ jobs:
           fi
       - name: Verify API25 TV image availability
         run: |
+          set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "system-images;android-25;android-tv;x86" "emulator" "platform-tools"
+          if ! ldconfig -p | grep -F 'libpulse.so.0' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libpulse0
+          fi
+          "$ANDROID_HOME/emulator/emulator" -version
+          bash -n ci/benchmarks/guide/start-emulator.sh
+          bash -n ci/benchmarks/guide/run.sh
       - name: Restore Gradle dependency and task caches
         id: gradle-cache
         uses: actions/cache/restore@v4
