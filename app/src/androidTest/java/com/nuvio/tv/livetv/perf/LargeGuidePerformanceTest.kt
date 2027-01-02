@@ -391,6 +391,16 @@ class LargeGuidePerformanceTest {
         }
         val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
         var completedCycles = 0
+        val pressureTarget = "/data/local/tmp/nuvio-guide-pressure-target"
+        var requestedMiB = 0
+        fun requestPressure(amount: Int) {
+            require(amount in 0..512)
+            requestedMiB = amount
+            val fd = instrumentation.uiAutomation.executeShellCommand(
+                "printf '%s\\n' $amount > $pressureTarget && cat $pressureTarget")
+            val confirmed = android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).bufferedReader().use { it.readText().trim() }
+            check(confirmed == amount.toString()) { "Guest pressure control was not written" }
+        }
         fun sample(stage: String, extra: JSONObject = JSONObject()) {
             val info = android.app.ActivityManager.MemoryInfo()
             am.getMemoryInfo(info)
@@ -401,6 +411,40 @@ class LargeGuidePerformanceTest {
             report(label, JSONObject().put("completedCycles", completedCycles)
                 .put("samples", sampleList).put("peakMemory", peak.snapshot())
                 .put("pressureEvents", JSONArray(synchronized(pressureEvents) { pressureEvents.toList() })))
+        }
+        // Feedback is based on the app's real ActivityManager readings, not the
+        // newer policy under test. Keep the guest ABOVE its ordinary low-memory
+        // threshold when possible. Both arms see the same independent workload.
+        fun pressureWindow(stage: String) {
+            var streak = 0
+            var longest = 0
+            repeat(38) {
+                val info = android.app.ActivityManager.MemoryInfo().also(am::getMemoryInfo)
+                val availableMiB = info.availMem / (1024 * 1024)
+                val thresholdMiB = info.threshold / (1024 * 1024)
+                if (availableMiB < thresholdMiB - 16) {
+                    sample("$stage-released-below-floor", JSONObject().put("requestedMiB", requestedMiB))
+                    requestPressure(0)
+                    error("Guest crossed pressure floor; released bounded load")
+                }
+                val target = thresholdMiB + 20
+                val delta = availableMiB - target
+                val adjustment = when {
+                    delta >= 12 -> minOf(32, (delta / 4).toInt() * 4)
+                    delta <= -8 -> maxOf(-32, (delta / 4).toInt() * 4)
+                    else -> 0
+                }
+                val next = (requestedMiB + adjustment).coerceIn(0, 512)
+                if (next != requestedMiB) requestPressure(next)
+                sample(stage, JSONObject().put("requestedMiB", requestedMiB))
+                if (availableMiB <= thresholdMiB + 32) {
+                    streak++
+                    longest = maxOf(longest, streak)
+                } else streak = 0
+                if (longest >= 12) return
+                Thread.sleep(1_000)
+            }
+            error("Did not observe 12 consecutive app-visible low-headroom samples: $stage longest=$longest")
         }
         try {
             ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)
@@ -473,6 +517,17 @@ class LargeGuidePerformanceTest {
                     requireProgress(channel.key)
                     assertTrue("Playback stalled in fullscreen", position() >= hold + 10_000)
                     sample("fullscreen-$cycle")
+                    if (cycle == 0) {
+                        val beforePressure = position()
+                        try {
+                            pressureWindow("fullscreen-pressure")
+                            requireProgress(channel.key)
+                            assertTrue("Video failed to advance through sustained pressure", position() >= beforePressure + 10_000)
+                        } finally {
+                            requestPressure(0)
+                        }
+                        sample("fullscreen-pressure-recovered")
+                    }
                     repeat(3) {
                         if (com.nuvio.tv.livetv.ui.LiveTvFullscreen.active.value) {
                             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -489,6 +544,11 @@ class LargeGuidePerformanceTest {
                     compose.waitUntil(45_000) { route.get() == Screen.Home.route }
                     Thread.sleep(5_000)
                     sample("home-$cycle")
+                    if (cycle == 2) {
+                        try { pressureWindow("home-pressure") }
+                        finally { requestPressure(0) }
+                        sample("home-pressure-released")
+                    }
                     instrumentation.runOnMainSync { requireNotNull(navRef.get()).popBackStack() }
                     compose.waitUntil(60_000) {
                         route.get() == Screen.LiveTv.route && model.uiState.value.allVisibleChannels.size == count
@@ -502,6 +562,7 @@ class LargeGuidePerformanceTest {
                 assertEquals(3, completedCycles)
             }
         } finally {
+            runCatching { requestPressure(0) }
             pressureJob.cancel()
             peak.close()
         }

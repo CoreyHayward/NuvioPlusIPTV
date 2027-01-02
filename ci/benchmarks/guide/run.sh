@@ -21,6 +21,12 @@ adb shell getprop > "$out/device-properties.txt"
 adb shell cat /proc/meminfo > "$out/device-memory.txt"
 adb shell input keyevent 82
 adb shell svc power stayon true
+[[ "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" == x86 ]]
+adb push "${GUIDE_PRESSURE_HELPER:?guest pressure executable}" /data/local/tmp/nuvio-guest-pressure
+adb shell chmod 700 /data/local/tmp/nuvio-guest-pressure
+# All allocations happen in this disposable verified emulator, never on the CI host.
+pressure_target=/data/local/tmp/nuvio-guide-pressure-target
+
 pkg=com.nuvio.livetv
 testclass=com.nuvio.tv.livetv.perf.LargeGuidePerformanceTest
 run_one() {
@@ -53,12 +59,24 @@ run_one() {
     test -s "$out/$label/$result.json"
   }
   run_test seedFixture seed || return 1
-  run_test playbackGuideSoak soak || return 1
+  adb shell "printf '0\n' > $pressure_target" || return 1
+  timeout -k 5s 310s "$ANDROID_HOME/platform-tools/adb" shell /data/local/tmp/nuvio-guest-pressure > "$out/$label/guest-pressure.log" 2>&1 &
+  local helper_pid=$!
+  local soak_rc=0
+  run_test playbackGuideSoak soak || soak_rc=$?
+  adb shell "printf '%s\n' -1 > $pressure_target" || true
+  wait "$helper_pid" || true
+  adb shell rm -f "$pressure_target" || true
+  (( soak_rc == 0 )) || return 1
   python3 - "$out/$label/soak.json" <<'PYSOAK' || return 1
 import sys,json
 m=json.load(open(sys.argv[1]))
 assert m["completedCycles"] == 3
 assert m["samples"][-1]["stage"] == "stopped-recovered"
+for stage in ["fullscreen-pressure","home-pressure"]:
+    samples=[s for s in m["samples"] if s["stage"]==stage]
+    assert len(samples)>=10, (stage,len(samples))
+    assert any(s["systemAvailableKb"]<=s["systemThresholdKb"]+32*1024 for s in samples), stage
 PYSOAK
   adb logcat -d -t 3000 > "$out/$label/device-log.txt" || true
 }

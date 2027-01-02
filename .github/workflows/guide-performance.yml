@@ -1,7 +1,7 @@
-name: 1GB playback and system-memory soak (isolated)
+name: 1GB playback and controlled system-memory pressure (isolated)
 on:
   push:
-    branches: [experiments/tv-memory-playback-soak]
+    branches: [experiments/tv-memory-pressure-active]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -168,12 +168,19 @@ jobs:
           python3 -m http.server 8765 --bind 127.0.0.1 --directory "$fixture" > out/fixture-server.log 2>&1 &
           echo "GUIDE_FIXTURE_DIR=$fixture" >> "$GITHUB_ENV"
           curl --fail --retry 5 --retry-connrefused http://127.0.0.1:8765/manifest.json
+      - name: Build bounded guest-only memory load helper
+        run: |
+          set -euo pipefail
+          cc="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/i686-linux-android25-clang"
+          test -x "$cc"
+          "$cc" -O2 -Wall -Wextra -Werror ci/benchmarks/guide/guest-pressure.c -o "$RUNNER_TEMP/nuvio-guest-pressure"
+          echo "GUIDE_PRESSURE_HELPER=$RUNNER_TEMP/nuvio-guest-pressure" >> "$GITHUB_ENV"
       - name: Measure verified constrained Android TV emulator
         run: bash ci/benchmarks/guide/start-emulator.sh out
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: system-memory-playback-soak-${{ matrix.ram }}
+          name: system-memory-controlled-pressure-${{ matrix.ram }}
           path: out/
           if-no-files-found: warn
           retention-days: 14
