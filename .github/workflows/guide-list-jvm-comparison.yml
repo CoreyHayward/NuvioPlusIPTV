@@ -1,0 +1,75 @@
+name: Guide list JVM comparative microbenchmark
+on:
+  push:
+    branches: [experiments/tv-guide-combined]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: guide-list-jvm-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      CI_USE_DEBUG_SIGNING: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: vpn-android/native/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install CMake
+        run: |
+          if [ ! -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "cmake;3.22.1" || test -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          fi
+      - name: Compare identical synthetic JVM benchmark on exact baseline and candidate
+        run: |
+          set -euo pipefail
+          root="$GITHUB_WORKSPACE"
+          base="$RUNNER_TEMP/guide-jvm-baseline"
+          source=com/nuvio/tv/livetv/ui/GuidePreparationBenchmarkTest.kt
+          xml=TEST-com.nuvio.tv.livetv.ui.GuidePreparationBenchmarkTest.xml
+          mkdir -p "$root/out/baseline" "$root/out/candidate"
+          git worktree add --detach "$base" 3cb20e2204c0259a02957245b1df682be25c1d72
+          benchmark() (
+            cd "$1"
+            label="$2"
+            backup=$(mktemp -d "$RUNNER_TEMP/guide-jvm-tests.XXXXXX")
+            mv app/src/test/java "$backup/common"
+            mv app/src/testFull/java "$backup/full"
+            restore() {
+              mv app/src/test/java "$backup/focused"
+              mv "$backup/common" app/src/test/java
+              mv "$backup/full" app/src/testFull/java
+            }
+            trap restore EXIT
+            mkdir -p "$(dirname "app/src/test/java/$source")"
+            cp "$root/out/GuidePreparationBenchmarkTest.kt" "app/src/test/java/$source"
+            chmod +x gradlew
+            ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.ui.GuidePreparationBenchmarkTest' --stacktrace
+            cp "app/build/test-results/testFullDebugUnitTest/$xml" "$root/out/$label/"
+            git rev-parse HEAD > "$root/out/$label/source-commit.txt"
+          )
+          cp "app/src/test/java/$source" out/GuidePreparationBenchmarkTest.kt
+          benchmark "$base" baseline
+          benchmark "$root" candidate
+          python3 ci/benchmarks/guide/summarize_jvm.py out | tee out/jvm-summary.md
+          cat out/jvm-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guide-list-jvm-comparison
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14

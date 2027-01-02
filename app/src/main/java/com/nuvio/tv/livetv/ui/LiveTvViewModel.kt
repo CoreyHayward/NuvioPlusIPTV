@@ -2956,18 +2956,26 @@ internal fun prepareGuideLists(
         return out
     }
 
+    // Index only the channels that survived this exact snapshot's visibility/parental
+    // filter. Build on first ordinary group selection, not on opening All or Favorites.
+    // Repeated group switches no longer rescan the entire (possibly 60k+) catalogue.
+    val visibleByGroup by lazy(LazyThreadSafetyMode.NONE) { visible.groupBy { it.groupId } }
+
     /** A playlist group's own channels plus channels copied into it (each copy its own spot). */
     fun groupChannels(groupId: String): List<LiveChannel> {
-        val own = visible.filter { it.groupId == groupId }
+        val own = visibleByGroup[groupId].orEmpty()
+        val copySpots = user.channelCopies[groupId].orEmpty()
+        // Usually there are no copies; avoid allocating a key set and duplicating the list.
+        if (copySpots.isEmpty()) return own
         val ownKeys = own.mapTo(HashSet()) { it.key }
-        val copies = user.channelCopies[groupId].orEmpty().mapNotNull { spot ->
+        val copies = copySpots.mapNotNull { spot ->
             if (spot in user.hiddenChannels) return@mapNotNull null
             val base = placementBase(spot) ?: return@mapNotNull null
             // A locked (parental) or hidden home group still keeps its channels out, copy spots
             // included, as before: hiding a group hides that group's channels everywhere.
             if (base.key in ownKeys || base.groupId in lockedIds || base.groupId in user.hiddenGroups) null else com.nuvio.tv.livetv.model.placedChannel(base, spot, user)
         }
-        return own + copies
+        return if (copies.isEmpty()) own else own + copies
     }
 
     fun countRows(list: List<LiveChannel>): Int {

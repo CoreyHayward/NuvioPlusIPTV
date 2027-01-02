@@ -27,19 +27,28 @@ internal fun liveTvChannelVisibility(
     // A hidden playlist group can still supply custom groups, but never the all-channels picker.
     // A playlist this profile doesn't show supplies nothing at all, custom groups included.
     // Nothing hidden or locked (the usual case): the same list is passed on, not copied again.
-    val notHidden = channels.filterOrSame { it.key !in user.hiddenChannels && !user.hidesPlaylistOf(it) }
+    val notHidden = if (user.hiddenChannels.isEmpty() && user.hiddenPlaylists.isEmpty()) channels
+        else channels.filterOrSame { it.key !in user.hiddenChannels && !user.hidesPlaylistOf(it) }
     val shown = if (user.hiddenGroups.isEmpty()) notHidden else notHidden.filterOrSame { it.groupId !in user.hiddenGroups }
-    val lockedIds = HashSet<String>()
-    val seenGroups = HashSet<String>()
-    // Hidden channels count too: a locked group stays locked when every channel in it is hidden,
-    // or copies of them in other groups would open without the PIN.
-    channels.forEach { channel ->
-        if (seenGroups.add(channel.groupId) && ParentalControls.isLocked(channel.groupId, channel.group, settings, user.lockedGroups)) {
-            lockedIds += channel.groupId
+    // With no effective parental restriction every call to isLocked would return false.
+    // Avoid walking (and hashing group IDs for) the entire catalogue in this common case.
+    val lockedIds = if (!ParentalControls.enabled(settings) ||
+        (!settings.lockAdultContent && user.lockedGroups.isEmpty())) {
+        emptySet()
+    } else {
+        val locked = HashSet<String>()
+        val seenGroups = HashSet<String>()
+        // Hidden channels count too: a locked group stays locked when every channel in it is hidden,
+        // or copies of them in other groups would open without the PIN.
+        channels.forEach { channel ->
+            if (seenGroups.add(channel.groupId) && ParentalControls.isLocked(channel.groupId, channel.group, settings, user.lockedGroups)) {
+                locked += channel.groupId
+            }
         }
-    }
-    user.customGroups.forEach { group ->
-        if (ParentalControls.isLocked(group.id, group.name, settings, user.lockedGroups)) lockedIds += group.id
+        user.customGroups.forEach { group ->
+            if (ParentalControls.isLocked(group.id, group.name, settings, user.lockedGroups)) locked += group.id
+        }
+        locked
     }
     val visible = if (lockedIds.isEmpty()) shown else shown.filterOrSame { it.groupId !in lockedIds }
     return LiveTvChannelVisibility(notHidden, shown, lockedIds, visible)
