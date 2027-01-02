@@ -123,7 +123,7 @@ jobs:
           heap-size: 256M
           disk-size: 4096M
           disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -prop qemu.dalvik.vm.heapsize=256m
           script: bash ci/benchmarks/guide/run.sh out
       - name: Summarise verified measurements
         run: |

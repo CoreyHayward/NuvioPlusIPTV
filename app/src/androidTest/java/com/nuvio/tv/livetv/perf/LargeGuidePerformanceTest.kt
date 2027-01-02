@@ -81,7 +81,7 @@ class LargeGuidePerformanceTest {
             android.os.Build.FINGERPRINT.contains("emulator") || android.os.Build.MODEL.contains("sdk", ignoreCase = true)) {
             "Only run on a disposable emulator"
         }
-        assertTrue("Benchmark requires the constrained memory tier", MemoryBudget.isLowRamTier)
+        assertTrue("Benchmark requires the constrained memory tier; budget heap=${MemoryBudget.heapMb} MiB, runtime max heap=${Runtime.getRuntime().maxMemory() / (1024 * 1024)} MiB", MemoryBudget.isLowRamTier)
     }
 
     private fun now() = SystemClock.elapsedRealtime()
