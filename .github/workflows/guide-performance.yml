@@ -1,7 +1,7 @@
-name: Disk-backed cached guide end-to-end (isolated)
+name: API28 low-memory indexed guide comparison (isolated)
 on:
   push:
-    branches: [experiments/tv-indexed-catalogue-ui]
+    branches: [experiments/tv-indexed-catalogue-api28]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -22,19 +22,9 @@ jobs:
   guide:
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - ram: 1024
-            baseline: ''
-            mode: candidate-survival
-          - ram: 1536
-            baseline: a320e4c6ee332a1810fe64d1d39c7baebdf18b62
-            mode: paired
     env:
       CI_USE_DEBUG_SIGNING: 'true'
-      GUIDE_RAM_MIB: ${{ matrix.ram }}
+      GUIDE_RAM_MIB: 1024
       GUIDE_LEAN_EMULATOR: 'true'
     steps:
       - uses: actions/checkout@v4
@@ -69,6 +59,9 @@ jobs:
           else
             echo '::warning::KVM device absent; emulator runner will detect whether software emulation is available.'
           fi
+      - name: Verify API28 TV image availability
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "system-images;android-28;android-tv;x86" "emulator" "platform-tools"
       - name: Restore Gradle dependency and task caches
         id: gradle-cache
         uses: actions/cache/restore@v4
@@ -77,12 +70,12 @@ jobs:
             ~/.gradle/caches/modules-2
             ~/.gradle/caches/build-cache-1
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-${{ github.sha }}-${{ matrix.mode }}
+          key: ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:
-          BASE_SHA: ${{ matrix.baseline }}
+          BASE_SHA: a320e4c6ee332a1810fe64d1d39c7baebdf18b62
         run: |
           set -euo pipefail
           # The benchmark is self-contained. Existing upstream AndroidTest sources
@@ -158,7 +151,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: indexed-guide-ui-results-${{ matrix.mode }}
+          name: api28-indexed-guide-results
           path: out/
           if-no-files-found: warn
           retention-days: 14

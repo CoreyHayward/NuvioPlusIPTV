@@ -285,7 +285,9 @@ class LargeGuidePerformanceTest {
                 val scrollStart = now()
                 repeat(30) {
                     instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-                    Thread.sleep(50)
+                    // Paced key-by-key frame test, identical in both arms.
+                    compose.waitForIdle()
+                    Thread.sleep(100)
                 }
                 compose.waitForIdle()
                 val scrollMs = now() - scrollStart
@@ -306,7 +308,13 @@ class LargeGuidePerformanceTest {
                 val ns = if (gfx.size >= 10) gfx else callbacks
                 val frameSource = if (gfx.size >= 10) "gfxinfo" else "FrameMetrics"
                 android.util.Log.i("GuidePerf", "navigation verified firstRowsMs=$firstRowsMs firstVisibleMs=$firstVisibleMs guideVisibleMs=$guideVisibleMs catalogueReadyMs=$catalogueReadyMs groups=$groupTimes scrollMs=$scrollMs furthest=${visibleNumbers.maxOrNull()} gfxFrames=${gfx.size} frameCallbacks=${callbacks.size}")
-                assertTrue("No usable frame samples: gfxinfo=${gfx.size}, FrameMetrics=${callbacks.size}", ns.size >= 10)
+                // Preserve confirmed navigation and memory even when actual rendered samples are insufficient.
+                report("$label-partial", JSONObject().put("firstRowsMs",firstRowsMs).put("firstVisibleMs",firstVisibleMs)
+                    .put("guideVisibleMs",guideVisibleMs).put("catalogueReadyObservedMs",catalogueReadyMs)
+                    .put("groupSwitches",groupTimes).put("scrollMs",scrollMs).put("furthestVisibleChannel",visibleNumbers.maxOrNull())
+                    .put("gfxFrames",gfx.size).put("frameCallbacks",callbacks.size).put("repoBackend",repoBackend)
+                    .put("guideBackend",catalogueBackend).put("memory",memory()).put("peakMemory",peak.snapshot()))
+                val validFrames = ns.size >= 10
                 fun percentile(p: Double) = ns[(ceil(p * ns.size).toInt() - 1).coerceIn(ns.indices)] / 1_000_000.0
                 val afterScroll=memory()
                 val sustained=now()
@@ -335,6 +343,13 @@ class LargeGuidePerformanceTest {
                 compose.waitUntil(30_000) { compose.onAllNodes(hasText("Perf Channel 000100")).fetchSemanticsNodes().isNotEmpty() }
                 instrumentation.runOnMainSync { model.leaveSearch() }
                 compose.waitForIdle()
+                report("$label-partial", JSONObject().put("firstRowsMs",firstRowsMs).put("firstVisibleMs",firstVisibleMs)
+                    .put("guideVisibleMs",guideVisibleMs).put("catalogueReadyObservedMs",catalogueReadyMs)
+                    .put("groupSwitches",groupTimes).put("scrollMs",scrollMs).put("furthestVisibleChannel",visibleNumbers.maxOrNull())
+                    .put("gfxFrames",gfx.size).put("frameCallbacks",callbacks.size).put("repoBackend",repoBackend)
+                    .put("guideBackend",catalogueBackend).put("memoryAfterSustained",memory()).put("sustainedMs",now()-sustained)
+                    .put("peakMemory",peak.snapshot()))
+                assertTrue("No usable frame samples: gfxinfo=${gfx.size}, FrameMetrics=${callbacks.size}", validFrames)
                 report(label, JSONObject().put("firstRowsMs", firstRowsMs).put("firstVisibleMs", firstVisibleMs)
                     .put("guideVisibleMs", guideVisibleMs).put("catalogueReadyObservedMs", catalogueReadyMs).put("groupSwitches", groupTimes)
                     .put("scroll", JSONObject().put("keys", 30).put("elapsedMs", scrollMs)

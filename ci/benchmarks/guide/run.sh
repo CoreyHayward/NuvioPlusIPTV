@@ -51,6 +51,11 @@ run_one() {
       -e guidePerfBase http://10.0.2.2:8765 -e guidePerfChannels "$count" \
       -e guidePerfMapped "$mapped" -e guidePerfGroupSize "$group_size" \
       -e guidePerfRequireIndexed "$indexed" -e guidePerfLabel "$result" "$runner" | tee "$out/$label/$result.log"
+    # Preserve partial evidence even if the strict frame or sustained assertion fails.
+    path="/sdcard/Android/data/$pkg/files/guide-perf-$result-partial.json"
+    adb pull "$path" "$out/$label/$result-partial.json" 2>/dev/null || true
+    adb pull "/sdcard/Android/data/$pkg/files/guide-perf-$result-gfxinfo.txt" "$out/$label/$result-gfxinfo.txt" 2>/dev/null || true
+    adb logcat -d -t 2500 > "$out/$label/$result-device-log.txt" || true
     grep -Eq '^OK \(1 test\)' "$out/$label/$result.log"
     path="/sdcard/Android/data/$pkg/files/guide-perf-$result.json"
     adb pull "$path" "$out/$label/$result.json"
@@ -62,6 +67,6 @@ run_one() {
   done
   adb logcat -d -t 2500 > "$out/$label/device-log.txt"
 }
-# Baseline first, then candidate on the identical booted emulator and fixture.
-if [[ -n "${GUIDE_BASE_WORKTREE:-}" ]]; then run_one "$GUIDE_BASE_WORKTREE" baseline; fi
+# Candidate first, then baseline on the identical booted emulator and fixture; record candidate before a possible baseline LMK.
 run_one "$root" candidate
+if [[ -n "${GUIDE_BASE_WORKTREE:-}" ]]; then run_one "$GUIDE_BASE_WORKTREE" baseline; fi
