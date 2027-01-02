@@ -103,4 +103,5 @@ if [[ "${GUIDE_LEAN_EMULATOR:-false}" == true ]]; then
   adb shell cat /proc/meminfo > "$out/lean-idle-memory.txt"
   adb shell dumpsys meminfo > "$out/lean-idle-process-memory.txt"
 fi
-bash "$root/ci/benchmarks/guide/run.sh" "$out"
+export GUIDE_EMULATOR_PID="$emulator_pid"
+bash "$root/ci/benchmarks/guide/release-run.sh" "$out"
