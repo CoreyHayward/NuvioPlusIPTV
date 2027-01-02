@@ -48,6 +48,17 @@ jobs:
         run: |
           cd ci/benchmarks/guide
           python3 -m unittest -v test_fixture.py
+      - name: Verify synthetic video tools before compiling
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -hide_banner -version
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/ffmpeg-encoders.txt"
+          grep -w libx264 "$RUNNER_TEMP/ffmpeg-encoders.txt"
+          grep -w aac "$RUNNER_TEMP/ffmpeg-encoders.txt"
       - name: Install CMake and enable emulator acceleration
         run: |
           set -euo pipefail
@@ -64,9 +75,9 @@ jobs:
           else
             echo '::warning::KVM device absent; emulator runner will detect whether software emulation is available.'
           fi
-      - name: Verify API31 TV image availability
+      - name: Verify API25 TV image availability
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "system-images;android-31;android-tv;x86" "emulator" "platform-tools"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "system-images;android-25;android-tv;x86" "emulator" "platform-tools"
       - name: Restore Gradle dependency and task caches
         id: gradle-cache
         uses: actions/cache/restore@v4
@@ -143,9 +154,9 @@ jobs:
             python3 ci/benchmarks/guide/fixture.py "$fixture"
           fi
           # Use only a deterministic generated 720p video with silent audio.
-          command -v ffmpeg
+          cp "$fixture/manifest.json" out/
           mkdir -p "$fixture/never-play"
-          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i anullsrc=r=48000:cl=stereo -t 120 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 50 -b:v 1500k -c:a aac -b:a 96k -f mpegts "$fixture/never-play/1.ts"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i anullsrc=r=48000:cl=stereo -t 120 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 50 -b:v 1500k -c:a aac -b:a 96k -f mpegts "$fixture/never-play/1.ts" 2>out/video-generation.log || { cat out/video-generation.log; exit 1; }
           python3 - "$fixture" <<'PYVIDEO'
           import json, pathlib, sys
           root=pathlib.Path(sys.argv[1])
@@ -154,7 +165,6 @@ jobs:
               (root/"never-play"/f"{1+i*m['groupSize']}.ts").symlink_to("1.ts")
           PYVIDEO
           ffprobe -v error -show_streams -of json "$fixture/never-play/1.ts" > out/synthetic-video.json
-          cp "$fixture/manifest.json" out/
           python3 -m http.server 8765 --bind 127.0.0.1 --directory "$fixture" > out/fixture-server.log 2>&1 &
           echo "GUIDE_FIXTURE_DIR=$fixture" >> "$GITHUB_ENV"
           curl --fail --retry 5 --retry-connrefused http://127.0.0.1:8765/manifest.json
