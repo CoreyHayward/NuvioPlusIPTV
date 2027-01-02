@@ -1,7 +1,7 @@
-name: API25 selective guide stress comparison (isolated)
+name: 1GB selective startup stage profiling (isolated)
 on:
   push:
-    branches: [experiments/tv-guide-selective-api28]
+    branches: [experiments/tv-selective-startup-profile]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -80,7 +80,7 @@ jobs:
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:
-          BASE_SHA: ${{ inputs.baseline_sha || 'a320e4c6ee332a1810fe64d1d39c7baebdf18b62' }}
+          BASE_SHA: ${{ inputs.baseline_sha || '' }}
         run: |
           set -euo pipefail
           # The benchmark is self-contained. Existing upstream AndroidTest sources
@@ -168,14 +168,10 @@ jobs:
           curl --fail --retry 5 --retry-connrefused http://127.0.0.1:8765/manifest.json
       - name: Measure verified constrained Android TV emulator
         run: bash ci/benchmarks/guide/start-emulator.sh out
-      - name: Summarise verified measurements
-        run: |
-          python3 ci/benchmarks/guide/summarize.py out | tee out/summary.md
-          cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: api25-selective-stress-results-${{ matrix.ram }}
+          name: api25-selective-startup-profile-${{ matrix.ram }}
           path: out/
           if-no-files-found: warn
           retention-days: 14

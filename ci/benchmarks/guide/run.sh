@@ -49,6 +49,7 @@ run_one() {
     path="/sdcard/Android/data/$pkg/files/guide-perf-$result.json"
     adb pull "$path" "$out/$label/$result.json"
     python3 -m json.tool "$out/$label/$result.json"
+    adb logcat -d -s NuvioPerfStage:I LiveTvReport:I '*:S' > "$out/$label/$result-stages.log"
     if [[ "$method" == cachedGuideNavigation ]]; then
       adb pull "/sdcard/Android/data/$pkg/files/guide-perf-$result-gfxinfo.txt" "$out/$label/$result-gfxinfo.txt" || true
     fi

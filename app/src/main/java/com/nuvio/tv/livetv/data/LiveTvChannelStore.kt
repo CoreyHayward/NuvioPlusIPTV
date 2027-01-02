@@ -54,10 +54,17 @@ class LiveTvChannelStore @Inject constructor(
         prefs.playlists.map { list -> list.filter { it.logoSource == "epg" }.mapTo(HashSet()) { it.id } as Set<String> }
             .distinctUntilChanged()
     ) { channels, user, s, epgLogos, preferEpg ->
+        val stageStart = android.os.SystemClock.elapsedRealtime()
+        val stageCpu = android.os.Debug.threadCpuTimeNanos()
         val names = nameProjection.resolve(channels, user, s, retain = { !PlaybackMemory.compact.value }) {
             named(channels, user, s)
         }
-        applyPickedChannelLogos(withLogos(names, epgLogos, preferEpg), user.channelLogos)
+        if (channels.size >= 10000) android.util.Log.i("NuvioPerfStage", "names count=${channels.size} wall=${android.os.SystemClock.elapsedRealtime() - stageStart}ms cpu=${(android.os.Debug.threadCpuTimeNanos() - stageCpu) / 1000000}ms")
+        val logoStart = android.os.SystemClock.elapsedRealtime()
+        val logoCpu = android.os.Debug.threadCpuTimeNanos()
+        val result = applyPickedChannelLogos(withLogos(names, epgLogos, preferEpg), user.channelLogos)
+        if (channels.size >= 10000) android.util.Log.i("NuvioPerfStage", "logos count=${channels.size} wall=${android.os.SystemClock.elapsedRealtime() - logoStart}ms cpu=${(android.os.Debug.threadCpuTimeNanos() - logoCpu) / 1000000}ms")
+        result
     }.flowOn(BackgroundWork.channelIndexing).stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val displayChannels = allDisplayChannels.forLiveTv(prefs.playlists)
@@ -78,7 +85,12 @@ class LiveTvChannelStore @Inject constructor(
                 }
             }
         }
-        scope.launch { displayChannels.collectLatest { channelKeys.update(it, BackgroundWork.channelIndexing) } }
+        scope.launch { displayChannels.collectLatest {
+            val queued = android.os.SystemClock.elapsedRealtime()
+            try { channelKeys.update(it, BackgroundWork.channelIndexing) } finally {
+                if (it.size >= 10000) android.util.Log.i("NuvioPerfStage", "key-index including queue count=${it.size} wall=${android.os.SystemClock.elapsedRealtime() - queued}ms")
+            }
+        } }
     }
 
     internal fun displayedChannel(key: String, last: Boolean = false): LiveChannel? =

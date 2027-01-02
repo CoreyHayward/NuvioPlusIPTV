@@ -25,7 +25,13 @@ internal data class GuidePresentation(
 
 /** Both the guide schedule and the language filter use the same parsed playlist snapshot. */
 internal class GuideEventChannels(private val channels: List<LiveChannel>) {
-    val slots = EventGuidePrograms.slots(channels)
+    val slots = run {
+        val start = android.os.SystemClock.elapsedRealtime()
+        val cpu = android.os.Debug.threadCpuTimeNanos()
+        val result = EventGuidePrograms.slots(channels)
+        if (channels.size >= 10000) android.util.Log.i("NuvioPerfStage", "event-slots count=${channels.size} slots=${result.size} wall=${android.os.SystemClock.elapsedRealtime() - start}ms cpu=${(android.os.Debug.threadCpuTimeNanos() - cpu) / 1000000}ms")
+        result
+    }
 
     fun eventNames(): Map<String, EventName> = buildMap {
         for (channel in channels) {

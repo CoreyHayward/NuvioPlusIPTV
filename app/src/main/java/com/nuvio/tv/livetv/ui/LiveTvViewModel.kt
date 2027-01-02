@@ -448,11 +448,16 @@ class LiveTvViewModel @Inject constructor(
         // all channels against the previous empty index while the real grouping is in flight.
         if (s.groupDuplicateChannels && channels.all.isNotEmpty() &&
             (stations == null || indexedSize != channels.all.size)) return@combine null
+        val queued = android.os.SystemClock.elapsedRealtime()
         withContext(BackgroundWork.channelIndexing) {
-            prepareGuideLists(
+            val start = android.os.SystemClock.elapsedRealtime()
+            val cpu = android.os.Debug.threadCpuTimeNanos()
+            val result = prepareGuideLists(
                 channels.shown, user, s, stations.takeIf { s.groupDuplicateChannels }, context = recorder.appContext,
                 placementSources = channels.all, placementCoverage = channels.placements,
             ) to channels.all.isNotEmpty()
+            if (channels.all.size >= 10000) android.util.Log.i("NuvioPerfStage", "prepareGuideLists count=${channels.all.size} queue=${start - queued}ms wall=${android.os.SystemClock.elapsedRealtime() - start}ms cpu=${(android.os.Debug.threadCpuTimeNanos() - cpu) / 1000000}ms")
+            result
         }
     }.filterNotNull()
 
@@ -462,7 +467,10 @@ class LiveTvViewModel @Inject constructor(
         combine(searchQuery, searchShowKeys, searchShowsPending) { q, keys, pending -> Triple(q, keys, pending) },
         hasSources,
     ) { (lists, fromCatalog), groupIdRaw, search, hasSrc ->
+        val stageStart = android.os.SystemClock.elapsedRealtime()
+        val stageCpu = android.os.Debug.threadCpuTimeNanos()
         val built = lists.select(groupIdRaw, search.first, hasSrc, exactGroup = false, showKeys = search.second)
+        if (built.channels.isNotEmpty()) android.util.Log.i("NuvioPerfStage", "select count=${built.channels.size} wall=${android.os.SystemClock.elapsedRealtime() - stageStart}ms cpu=${(android.os.Debug.threadCpuTimeNanos() - stageCpu) / 1000000}ms")
         BuiltGuide(if (search.third) built.copy(searchingShows = true) else built, fromCatalog, groupIdRaw)
     }.flowOn(Dispatchers.Default)
 
@@ -2860,7 +2868,19 @@ internal fun prepareGuideLists(
     placementSources: List<LiveChannel> = channels,
     placementCoverage: Map<String, Boolean> = emptyMap(),
 ): GuideLists {
+    var stageWall = android.os.SystemClock.elapsedRealtime()
+    var stageCpu = android.os.Debug.threadCpuTimeNanos()
+    fun checkpoint(stage: String) {
+        if (channels.size >= 10000) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val cpu = android.os.Debug.threadCpuTimeNanos()
+            android.util.Log.i("NuvioPerfStage", "guide-$stage count=${channels.size} wall=${now - stageWall}ms cpu=${(cpu - stageCpu) / 1000000}ms")
+            stageWall = now
+            stageCpu = cpu
+        }
+    }
     val visibility = liveTvChannelVisibility(channels, user, s)
+    checkpoint("visibility")
     val notHidden = visibility.notHidden
     val shown = visibility.shown
     val lockedIds = visibility.lockedIds
@@ -2918,7 +2938,9 @@ internal fun prepareGuideLists(
     fun sorted(list: List<LiveChannel>): List<LiveChannel> = sortLiveTvChannels(list, s.channelSort)
     // Needed for search/zapping in every result. All channels can share it; favorites/custom
     // lists keep their own stable tie ordering. PLAYLIST still returns visible directly.
+    checkpoint("favorites")
     val sortedVisible = sorted(visible)
+    checkpoint("sort")
 
     /**
      * With Playlist order, your order from "Reorder channels" wins. A channel you haven't placed
@@ -3055,6 +3077,7 @@ internal fun prepareGuideLists(
     }
     val allRows by lazy(LazyThreadSafetyMode.NONE) { stations?.rows(sortedVisible) }
     val orderableGroupIds = pinned.map { it.id }
+    checkpoint("groups")
     return GuideLists { groupIdRaw, query, hasSrc, exactGroup, showKeys ->
         val groupId = when {
             exactGroup -> groupIdRaw ?: ""
