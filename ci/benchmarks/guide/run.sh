@@ -46,6 +46,7 @@ run_one() {
       -e guidePerfMapped "$mapped" -e guidePerfGroupSize "$group_size" \
       -e guidePerfLabel "$result" "$runner" | tee "$out/$label/$result.log" || test_rc=$?
     if [[ "$method" == wholeAppNavigation ]]; then
+      adb pull "/sdcard/Android/data/$pkg/files/guide-perf-$result-tree.txt" "$out/$label/$result-tree.txt" || true
       for phase in home-horizontal home-rapid home-vertical settings-rail settings-rapid guide-rapid; do
         adb pull "/sdcard/Android/data/$pkg/files/guide-perf-$result-$phase-gfxinfo.txt" "$out/$label/$result-$phase-gfxinfo.txt" || true
       done

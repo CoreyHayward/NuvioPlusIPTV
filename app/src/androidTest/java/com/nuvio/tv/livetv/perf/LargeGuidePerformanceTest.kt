@@ -12,6 +12,7 @@ import android.view.KeyEvent
 import android.view.Window
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -22,6 +23,8 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.printToString
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -457,18 +460,31 @@ class LargeGuidePerformanceTest {
         try {
             ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).use { scenario ->
                 val start = now()
+                try {
                 scenario.onActivity { activity ->
                     activity.setContent {
                         NuvioTheme {
                             val nav = rememberNavController()
+                            // Register the listener before creating the graph. A start-route
+                            // collector can miss the initial destination in this test clock.
+                            DisposableEffect(nav) {
+                                val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, destination, _ ->
+                                    route.set(destination.route.orEmpty())
+                                    android.util.Log.i("AppWidePerf", "destination=" + destination.route)
+                                }
+                                navRef.set(nav)
+                                nav.addOnDestinationChangedListener(listener)
+                                onDispose { nav.removeOnDestinationChangedListener(listener) }
+                            }
                             NuvioNavHost(nav, startDestination = Screen.Home.route)
-                            val entry by nav.currentBackStackEntryAsState()
-                            SideEffect { navRef.set(nav); route.set(entry?.destination?.route.orEmpty()) }
                         }
                     }
                 }
-                compose.waitUntil(90_000) { route.get() == Screen.Home.route }
                 visible("Perf Movie 01-01")
+                // Assert actual navigation and a real rendered item, not just a side-effect.
+                instrumentation.runOnMainSync {
+                    assertEquals(Screen.Home.route, requireNotNull(navRef.get()).currentDestination?.route)
+                }
                 phases.put("home-start", JSONObject().put("visibleMs",now()-start).put("memory",memory()))
                 focus("Perf Movie 01-01")
                 phase("home-horizontal", List(18) { KeyEvent.KEYCODE_DPAD_RIGHT }, false) {
@@ -505,6 +521,16 @@ class LargeGuidePerformanceTest {
                 }
                 navigate(Screen.Home, "Perf Movie 01-01")
                 report(label, JSONObject().put("phases",phases).put("peakMemory",peak.snapshot()).put("complete",true))
+                } catch (failure: Throwable) {
+                    android.util.Log.e("AppWidePerf", "stage failure route=" + route.get(), failure)
+                    runCatching {
+                        val tree = compose.onRoot(useUnmergedTree = true).printToString()
+                        File(requireNotNull(context.getExternalFilesDir(null)), "guide-perf-$label-tree.txt").writeText(tree.take(100000))
+                    }
+                    report(label, JSONObject().put("phases",phases).put("peakMemory",peak.snapshot())
+                        .put("route",route.get()).put("error",failure.toString()).put("complete",false))
+                    throw failure
+                }
             }
         } finally { peak.close() }
     }
