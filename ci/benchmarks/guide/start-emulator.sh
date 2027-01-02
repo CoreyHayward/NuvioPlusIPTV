@@ -1,4 +1,3 @@
-sed: -e expression #1, char 42: unknown option to `s'
 #!/usr/bin/env bash
 # Separate older Android TV API25 x86 image, same 1024 MiB and 384 MiB heap assertions.
 set -euo pipefail
