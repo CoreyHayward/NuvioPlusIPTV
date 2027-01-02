@@ -49,6 +49,8 @@ run_one() {
     path="/sdcard/Android/data/$pkg/files/guide-perf-$result.json"
     adb pull "$path" "$out/$label/$result.json"
     python3 -m json.tool "$out/$label/$result.json"
+    adb logcat -d -s LiveTvNameCache:I LiveTvReport:I '*:S' > "$out/$label/$result-name-cache.log"
+    adb shell run-as "$pkg" ls -l cache/livetv/automatic_names.bin > "$out/$label/$result-name-cache-file.txt" 2>&1 || true
     if [[ "$method" == cachedGuideNavigation ]]; then
       adb pull "/sdcard/Android/data/$pkg/files/guide-perf-$result-gfxinfo.txt" "$out/$label/$result-gfxinfo.txt" || true
     fi

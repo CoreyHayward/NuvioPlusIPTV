@@ -142,17 +142,37 @@ class LiveTvChannelStore @Inject constructor(
                         com.nuvio.tv.livetv.model.ChannelNameEditor.clean(it, terms)
                     }
                 } else emptyMap()
-            channels.mapChannelChanges { c ->
-                val id = if (namesById.isEmpty() && numbersById.isEmpty()) null else stableChannelId(c.key)
-                val name = user.channelNames[c.key] ?: id?.let { namesById[it] }
-                    ?: cleaned[c.key]?.let { if (auto) com.nuvio.tv.livetv.model.ChannelNameEditor.autoClean(it) else it }
-                    ?: (if (auto) com.nuvio.tv.livetv.model.ChannelNameEditor.autoClean(c.name) else c.name)
-                val number = user.channelNumbers[c.key] ?: id?.let { numbersById[it] } ?: c.number
-                val group = user.groupNames[c.groupId] ?: cleanedGroups[c.group] ?: c.group
-                // Only channels that actually change are copied: the rest stay the same objects as
-                // the playlist's list, so the app doesn't hold every channel twice.
-                if (name == c.name && number == c.number && group == c.group) c
-                else c.copy(name = name, number = number, group = group)
+            // Automatic cleanup otherwise re-runs the expensive regex pass for
+            // every channel on every process launch. The bounded on-disk sequence
+            // is only an optimisation: exact input mismatches use the real cleaner.
+            val autoCache = if (auto && channels.size >= 10_000 && !PlaybackMemory.compact.value)
+                AutomaticChannelNameCache(
+                    java.io.File(context.cacheDir, "livetv/automatic_names.bin"),
+                    "${com.nuvio.tv.BuildConfig.VERSION_CODE}:${android.os.Build.VERSION.SDK_INT}",
+                    retain = { !PlaybackMemory.compact.value },
+                ) else null
+            fun automatic(name: String): String =
+                autoCache?.clean(name, com.nuvio.tv.livetv.model.ChannelNameEditor::autoClean)
+                    ?: com.nuvio.tv.livetv.model.ChannelNameEditor.autoClean(name)
+            try {
+                val result = channels.mapChannelChanges { c ->
+                    val id = if (namesById.isEmpty() && numbersById.isEmpty()) null else stableChannelId(c.key)
+                    val name = user.channelNames[c.key] ?: id?.let { namesById[it] }
+                        ?: cleaned[c.key]?.let { if (auto) automatic(it) else it }
+                        ?: (if (auto) automatic(c.name) else c.name)
+                    val number = user.channelNumbers[c.key] ?: id?.let { numbersById[it] } ?: c.number
+                    val group = user.groupNames[c.groupId] ?: cleanedGroups[c.group] ?: c.group
+                    // Only channels that actually change are copied: the rest stay the same objects as
+                    // the playlist's list, so the app doesn't hold every channel twice.
+                    if (name == c.name && number == c.number && group == c.group) c
+                    else c.copy(name = name, number = number, group = group)
+                }
+                autoCache?.finish()
+                if (autoCache != null) android.util.Log.i("LiveTvNameCache",
+                    "Automatic cleanup: ${autoCache.hits} reused, ${autoCache.misses} cleaned")
+                result
+            } finally {
+                autoCache?.close()
             }
         }
     }
