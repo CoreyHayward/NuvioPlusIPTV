@@ -439,7 +439,7 @@ class LiveTvViewModel @Inject constructor(
         combine(prefs.userState.distinctUntilChanged { a, b -> sameForLists(a, b) }, session.heldRecent) { user, held ->
             if (held != null) user.copy(recent = held) else user
         },
-        combine(prefs.settings, com.nuvio.tv.livetv.model.PlaylistGroupOrder.changes) { settings, _ -> settings },
+        combine(prefs.settings.guideListSettingsChanges(), com.nuvio.tv.livetv.model.PlaylistGroupOrder.changes) { settings, _ -> settings },
         com.nuvio.tv.livetv.parental.ParentalControls.unlocked,
         stationIndex,
     ) { channels, user, s, _, index ->

@@ -136,3 +136,27 @@ internal fun allowedLiveTvChannelsFlow(
 ) { currentChannels, currentUser, currentSettings, _ ->
     allowedLiveTvChannels(currentChannels, currentUser, currentSettings)
 }
+
+/**
+ * Only settings that can change the prepared GuideLists snapshot. Keep in step with
+ * prepareGuideLists, its visibility/PIN restrictions, and stationIndex. Rendering
+ * settings have their own StateFlow; a sync or change to those must not sort or group
+ * the full catalogue again.
+ */
+internal fun Flow<LiveTvSettings>.guideListSettingsChanges(): Flow<LiveTvSettings> =
+    distinctUntilChanged { a, b ->
+        a.channelSort == b.channelSort &&
+            a.showFavoritesGroup == b.showFavoritesGroup &&
+            a.showRecentGroup == b.showRecentGroup &&
+            a.showAllChannelsGroup == b.showAllChannelsGroup &&
+            a.groupSort == b.groupSort &&
+            a.groupPlaylistHeadings == b.groupPlaylistHeadings &&
+            a.sequentialNumbers == b.sequentialNumbers &&
+            a.parentalPin == b.parentalPin &&
+            a.lockAdultContent == b.lockAdultContent &&
+            a.groupDuplicateChannels == b.groupDuplicateChannels &&
+            a.backupGroupBy == b.backupGroupBy &&
+            a.backupSourceOrder == b.backupSourceOrder &&
+            a.backupQualityOrder == b.backupQualityOrder &&
+            a.backupGroupOrder == b.backupGroupOrder
+    }
