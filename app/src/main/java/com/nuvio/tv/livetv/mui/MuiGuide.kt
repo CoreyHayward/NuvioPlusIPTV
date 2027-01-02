@@ -304,7 +304,12 @@ internal fun MuiGuide(
     fun rowStart(ch: LiveChannel) = maxOf(windowStart, earliestFor(ch))
     fun inWindow(ch: LiveChannel) = guideRowShows(listings(ch), rowStart(ch), windowEnd)
     // The cells the highlight can stand on: the shows, and the "No information" stretches between them.
-    fun cells(ch: LiveChannel) = inWindow(ch) + guideGapCells(listings(ch), rowStart(ch), windowStart, windowEnd)
+    fun cells(ch: LiveChannel): List<EpgProgram> {
+        val list = listings(ch)
+        val start = rowStart(ch)
+        val shows = guideRowShows(list, start, windowEnd)
+        return shows + guideGapCells(list, start, windowStart, windowEnd, shows)
+    }
     fun neighbor(ch: LiveChannel, at: Long, forward: Boolean, jump: Boolean = false) =
         adjacentGuideShow(cells(ch), at, forward, rowStart(ch), windowEnd, jump)
     fun showNeighbor(ch: LiveChannel, at: Long, forward: Boolean, jump: Boolean = false) =
@@ -1268,7 +1273,7 @@ internal fun MuiGuide(
                                     guideRowShows(list, start, windowEnd)
                                 }
                                 val gapCells = remember(list, start, windowStart, windowEnd) {
-                                    guideGapCells(list, start, windowStart, windowEnd)
+                                    guideGapCells(list, start, windowStart, windowEnd, inWindow)
                                 }
                                 val rowCells = remember(inWindow, gapCells) { inWindow + gapCells }
                                 // Remember focus on the temporary cell itself. A new listing
@@ -1350,7 +1355,7 @@ internal fun MuiGuide(
                                 run {
                                     var cursor = windowStart
                                     val gapText = stringResource(R.string.mui_no_information)
-                                    val ordered = remember(inWindow) { inWindow.sortedBy { it.startMs } }
+                                    val ordered = remember(inWindow) { orderedGuideShows(inWindow) }
                                     // Too short to stop on: drawn only.
                                     fun shownOnly(from: Long, to: Long) = to - from > 60_000L && gapCells.none { it.startMs == from } &&
                                         (drawRange == null || (from <= drawRange.last && to >= drawRange.first))
@@ -1774,22 +1779,74 @@ private fun guideCellId(p: EpgProgram?): String = when {
  * from [windowStart] to [end], between the shows of the row that starts at [start]. A row with no shows at all has
  * none (one cell covers it). Each is named after the show before it, so it stays the same cell when the page moves.
  */
-internal fun guideGapCells(listings: List<EpgProgram>, start: Long, windowStart: Long, end: Long): List<EpgProgram> {
-    val shows = guideRowShows(listings, start, end).sortedBy { it.startMs }
+internal fun guideGapCells(
+    listings: List<EpgProgram>, start: Long, windowStart: Long, end: Long,
+    visibleShows: List<EpgProgram> = guideRowShows(listings, start, end),
+): List<EpgProgram> {
+    val shows = orderedGuideShows(visibleShows)
     if (shows.isEmpty()) return emptyList()
-    val gaps = ArrayList<EpgProgram>()
+    // Collect real focusable gaps in chronological order. Most rows have zero or
+    // very few gaps: don't build a second index of every programme for those.
+    val intervals = ArrayList<Pair<Long, Long>>()
     var cursor = windowStart
     fun gap(to: Long) {
-        if (to - cursor < GUIDE_GAP_CELL_MS || to <= start) return
-        val after = listings.filter { it.stopMs <= to }.maxOfOrNull { it.stopMs }
-        gaps += EpgProgram(cursor, to, "", providerProgramId = GUIDE_GAP_ID + (after ?: "first"))
+        if (to - cursor >= GUIDE_GAP_CELL_MS && to > start) intervals += cursor to to
     }
     for (p in shows) {
         gap(p.startMs)
         cursor = maxOf(cursor, p.stopMs)
     }
     gap(end)
-    return gaps
+    if (intervals.isEmpty()) return emptyList()
+    fun cell(from: Long, to: Long, after: Long?) =
+        EpgProgram(from, to, "", providerProgramId = GUIDE_GAP_ID + (after ?: "first"))
+
+    // For a couple of gaps, simply find the previous stop without allocating a
+    // filtered list of every programme before each gap.
+    if (intervals.size <= 3) return intervals.map { (from, to) ->
+        var after: Long? = null
+        for (p in listings) if (p.stopMs <= to && (after == null || p.stopMs > after)) after = p.stopMs
+        cell(from, to, after)
+    }
+
+    // Programme rows from the database are normally ordered and non-overlapping.
+    // When stops are ordered, one forward cursor supplies every gap's original
+    // predecessor. Unsorted or overlapping providers get a primitive sorted stop
+    // array; preserve the exact max(stop <= gap end) rule even off the visible page.
+    var ordered = true
+    var previous = Long.MIN_VALUE
+    for (p in listings) {
+        if (p.stopMs < previous) { ordered = false; break }
+        previous = p.stopMs
+    }
+    val iterator = if (ordered) listings.iterator() else null
+    val stops = if (ordered) null else LongArray(listings.size).also { values ->
+        for ((i, p) in listings.withIndex()) values[i] = p.stopMs
+        values.sort()
+    }
+    var index = 0
+    fun nextStop(): Long? = if (iterator != null) {
+        if (iterator.hasNext()) iterator.next().stopMs else null
+    } else stops?.getOrNull(index++)
+    var next = nextStop()
+    var after: Long? = null
+    return intervals.map { (from, to) ->
+        while (next != null && next!! <= to) {
+            after = next
+            next = nextStop()
+        }
+        cell(from, to, after)
+    }
+}
+
+/** Preserve provider order for equal starts without sorting rows already ordered. */
+private fun orderedGuideShows(shows: List<EpgProgram>): List<EpgProgram> {
+    var start = Long.MIN_VALUE
+    for (p in shows) {
+        if (p.startMs < start) return shows.sortedBy { it.startMs }
+        start = p.startMs
+    }
+    return shows
 }
 
 /**

@@ -1,0 +1,71 @@
+name: Guide experiment focused regression (isolated)
+on:
+  push:
+    branches: [experiments/tv-guide-gap-cost]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: guide-guide-gap-cost-regression-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CI_USE_DEBUG_SIGNING: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: vpn-android/native/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install CMake
+        run: |
+          if [ ! -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "cmake;3.22.1" || test -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          fi
+      - name: Run focused channel display regressions
+        run: |
+          set -euo pipefail
+          # Compile the exact production code and the focused test class only.
+          # Other existing suites are not changed or claimed as passing.
+          backup=$(mktemp -d "$RUNNER_TEMP/guide-input-test-sources.XXXXXX")
+          test_path=com/nuvio/tv/livetv/mui/GuideGapCostTest.kt
+          mv app/src/test/java "$backup/common"
+          mv app/src/testFull/java "$backup/full"
+          restore() {
+            mv app/src/test/java "$backup/focused"
+            mv "$backup/common" app/src/test/java
+            mv "$backup/full" app/src/testFull/java
+          }
+          trap restore EXIT
+          mkdir -p "$(dirname "app/src/test/java/$test_path")"
+          cp "$backup/common/$test_path" "app/src/test/java/$test_path"
+          for name in GuideTimelineTest GuideRowStepsTest; do
+            cp "$backup/common/com/nuvio/tv/livetv/mui/$name.kt" app/src/test/java/com/nuvio/tv/livetv/mui/
+          done
+          chmod +x gradlew
+          ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.mui.GuideGapCostTest' --tests 'com.nuvio.tv.livetv.mui.GuideTimelineTest' --tests 'com.nuvio.tv.livetv.mui.GuideRowStepsTest' --stacktrace
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          p="app/build/test-results/testFullDebugUnitTest/TEST-com.nuvio.tv.livetv.mui.GuideGapCostTest.xml"
+          root=ET.parse(p).getroot()
+          assert int(root.attrib["failures"]) == 0 and int(root.attrib["errors"]) == 0
+          print(root.attrib)
+          print(root.findtext("system-out"))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guide-guide-gap-cost-regression-results
+          path: app/build/test-results/testFullDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14
