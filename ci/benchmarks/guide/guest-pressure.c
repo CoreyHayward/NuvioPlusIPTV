@@ -1,5 +1,5 @@
 /* Disposable Android emulator memory-pressure fixture, not product code.
- * A shell-owned control file requests 4 MiB units up to 512 MiB. The process
+ * A shell-owned control file requests 4 MiB units up to 560 MiB. The process
  * does not adjust oom_score_adj or priority, self-terminates after five minutes,
  * and releases pages when the fixture lowers its target or requests exit.
  */
@@ -10,7 +10,7 @@
 #include <time.h>
 
 #define CHUNK (4UL * 1024UL * 1024UL)
-#define MAX_CHUNKS 128
+#define MAX_CHUNKS 140
 #define CONTROL "/data/local/tmp/nuvio-guide-pressure-target"
 
 int main(void) {

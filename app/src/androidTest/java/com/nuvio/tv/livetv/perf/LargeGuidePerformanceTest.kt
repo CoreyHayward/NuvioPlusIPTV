@@ -393,7 +393,7 @@ class LargeGuidePerformanceTest {
         var completedCycles = 0
         var requestedMiB = 0
         fun requestPressure(amount: Int) {
-            require(amount in 0..512)
+            require(amount in 0..560)
             requestedMiB = amount
             val fd = instrumentation.uiAutomation.executeShellCommand(
                 "sh /data/local/tmp/nuvio-guide-pressure-control.sh $amount")
@@ -433,7 +433,7 @@ class LargeGuidePerformanceTest {
                     delta <= -8 -> maxOf(-32, (delta / 4).toInt() * 4)
                     else -> 0
                 }
-                val next = (requestedMiB + adjustment).coerceIn(0, 512)
+                val next = (requestedMiB + adjustment).coerceIn(0, 560)
                 if (next != requestedMiB) requestPressure(next)
                 sample(stage, JSONObject().put("requestedMiB", requestedMiB))
                 if (availableMiB <= thresholdMiB + 32) {

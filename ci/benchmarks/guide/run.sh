@@ -33,7 +33,7 @@ control=$(mktemp)
 cat > "$control" <<'CONTROL'
 #!/system/bin/sh
 case "$1" in ''|*[!0-9]*) exit 2;; esac
-[ "$1" -le 512 ] || exit 2
+[ "$1" -le 560 ] || exit 2
 printf '%s\n' "$1" > /data/local/tmp/nuvio-guide-pressure-target || exit 3
 cat /data/local/tmp/nuvio-guide-pressure-target
 CONTROL
