@@ -2956,14 +2956,17 @@ internal fun prepareGuideLists(
         return out
     }
 
-    // Index only the channels that survived this exact snapshot's visibility/parental
-    // filter. Build on first ordinary group selection, not on opening All or Favorites.
-    // Repeated group switches no longer rescan the entire (possibly 60k+) catalogue.
-    val visibleByGroup by lazy(LazyThreadSafetyMode.NONE) { visible.groupBy { it.groupId } }
+    // Build the group lists during the existing group-count traversal rather than
+    // adding a separate full-catalogue pass when the first regular group is opened.
+    // This intentionally trades eager reference storage for a cheaper first group.
+    class PlaylistGroup(val title: String, val sourceId: String, var count: Int = 0) {
+        val channels = ArrayList<LiveChannel>()
+    }
+    val playlistGroups = LinkedHashMap<String, PlaylistGroup>()
 
     /** A playlist group's own channels plus channels copied into it (each copy its own spot). */
     fun groupChannels(groupId: String): List<LiveChannel> {
-        val own = visibleByGroup[groupId].orEmpty()
+        val own: List<LiveChannel> = playlistGroups[groupId]?.channels.orEmpty()
         val copySpots = user.channelCopies[groupId].orEmpty()
         // Usually there are no copies; avoid allocating a key set and duplicating the list.
         if (copySpots.isEmpty()) return own
@@ -2999,15 +3002,16 @@ internal fun prepareGuideLists(
         .filter { it.id !in user.hiddenGroups }
         .map { g -> ChannelGroup(g.id, g.name, if (stations == null) g.channelKeys.count { spot -> placementBase(spot)?.let { it.groupId !in lockedIds } == true && spot !in user.hiddenChannels } else countRows(g.channelKeys.mapNotNull { spot -> placementBase(spot)?.takeIf { it.groupId !in lockedIds }?.let { com.nuvio.tv.livetv.model.placedChannel(it, spot, user) } }.filter { it.key !in user.hiddenChannels }), locked = g.id in lockedIds) }
     regular += custom
-    class PlaylistGroup(val title: String, val sourceId: String, var count: Int = 0)
-
-    val playlistGroups = LinkedHashMap<String, PlaylistGroup>()
     val playlistIndex = HashMap<String, Int>()
     val groupStations = if (stations != null) HashMap<String, MutableScatterSet<String>>() else null
     shown.forEach { c ->
         playlistIndex.getOrPut(c.sourceId) { playlistIndex.size }
+        val group = playlistGroups.getOrPut(c.groupId) { PlaylistGroup(c.group, c.sourceId) }
+        // Count distinct stations as before, but keep all visible underlying feeds,
+        // including backups. Locked groups retain their count but no browsable channels.
+        if (c.groupId !in lockedIds) group.channels.add(c)
         if (stations != null && !groupStations!!.getOrPut(c.groupId) { MutableScatterSet() }.add(stations.station(c.key))) return@forEach
-        playlistGroups.getOrPut(c.groupId) { PlaylistGroup(c.group, c.sourceId) }.count++
+        group.count++
     }
     // Each playlist's groups in the provider's own order where it gave one (Xtream logins),
     // not the order their channels happen to come in. Groups it didn't name follow.

@@ -1,7 +1,7 @@
 name: Guide list JVM comparative microbenchmark
 on:
   push:
-    branches: [experiments/tv-guide-combined]
+    branches: [experiments/tv-guide-fused-index]
   workflow_dispatch:
 permissions:
   contents: read
@@ -41,7 +41,7 @@ jobs:
           source=com/nuvio/tv/livetv/ui/GuidePreparationBenchmarkTest.kt
           xml=TEST-com.nuvio.tv.livetv.ui.GuidePreparationBenchmarkTest.xml
           mkdir -p "$root/out/baseline" "$root/out/candidate"
-          git worktree add --detach "$base" 3cb20e2204c0259a02957245b1df682be25c1d72
+          git worktree add --detach "$base" 43763b7c0753ecc930113431791eedca633f14d3
           benchmark() (
             cd "$1"
             label="$2"
@@ -56,9 +56,13 @@ jobs:
             trap restore EXIT
             mkdir -p "$(dirname "app/src/test/java/$source")"
             cp "$root/out/GuidePreparationBenchmarkTest.kt" "app/src/test/java/$source"
+            # Verify both variants retain the existing guide ordering and PIN checks.
+            for name in ChannelSortingReuseTest LiveTvLockedGroupTest; do
+              cp "$backup/common/com/nuvio/tv/livetv/ui/$name.kt" "app/src/test/java/com/nuvio/tv/livetv/ui/"
+            done
             chmod +x gradlew
-            ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.ui.GuidePreparationBenchmarkTest' --stacktrace
-            cp "app/build/test-results/testFullDebugUnitTest/$xml" "$root/out/$label/"
+            ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.ui.GuidePreparationBenchmarkTest' --tests 'com.nuvio.tv.livetv.ui.ChannelSortingReuseTest' --tests 'com.nuvio.tv.livetv.ui.LiveTvLockedGroupTest' --stacktrace
+            cp app/build/test-results/testFullDebugUnitTest/TEST-*.xml "$root/out/$label/"
             git rev-parse HEAD > "$root/out/$label/source-commit.txt"
           )
           cp "app/src/test/java/$source" out/GuidePreparationBenchmarkTest.kt
