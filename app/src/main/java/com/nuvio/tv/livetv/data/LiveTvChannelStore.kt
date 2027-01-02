@@ -41,6 +41,8 @@ class LiveTvChannelStore @Inject constructor(
     private var memo: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap()
     private val memoFile by lazy { java.io.File(java.io.File(context.filesDir, "livetv"), "name_editor_cache.txt") }
     private var saveJob: kotlinx.coroutines.Job? = null
+    // Logo arrivals and picked-logo edits must not re-run the expensive name projection.
+    private val nameProjection = ChannelNameProjectionCache()
 
     /** Full list with renames and logos. Sports applies its own profile and parental checks. */
     val allDisplayChannels: StateFlow<List<LiveChannel>> = combine(
@@ -52,7 +54,10 @@ class LiveTvChannelStore @Inject constructor(
         prefs.playlists.map { list -> list.filter { it.logoSource == "epg" }.mapTo(HashSet()) { it.id } as Set<String> }
             .distinctUntilChanged()
     ) { channels, user, s, epgLogos, preferEpg ->
-        withPickedLogos(withLogos(named(channels, user, s), epgLogos, preferEpg), user.channelLogos)
+        val names = nameProjection.resolve(channels, user, s, retain = { !PlaybackMemory.compact.value }) {
+            named(channels, user, s)
+        }
+        withPickedLogos(withLogos(names, epgLogos, preferEpg), user.channelLogos)
     }.flowOn(BackgroundWork.channelIndexing).stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val displayChannels = allDisplayChannels.forLiveTv(prefs.playlists)
@@ -63,10 +68,13 @@ class LiveTvChannelStore @Inject constructor(
     init {
         scope.launch {
             PlaybackMemory.compact.collect { compact ->
-                if (compact) synchronized(memoLock) {
-                    cleaned = null
-                    memoFor = null
-                    memo = java.util.concurrent.ConcurrentHashMap()
+                if (compact) {
+                    nameProjection.clear()
+                    synchronized(memoLock) {
+                        cleaned = null
+                        memoFor = null
+                        memo = java.util.concurrent.ConcurrentHashMap()
+                    }
                 }
             }
         }
