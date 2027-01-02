@@ -391,15 +391,14 @@ class LargeGuidePerformanceTest {
         }
         val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
         var completedCycles = 0
-        val pressureTarget = "/data/local/tmp/nuvio-guide-pressure-target"
         var requestedMiB = 0
         fun requestPressure(amount: Int) {
             require(amount in 0..512)
             requestedMiB = amount
             val fd = instrumentation.uiAutomation.executeShellCommand(
-                "printf '%s\\n' $amount > $pressureTarget && cat $pressureTarget")
+                "sh /data/local/tmp/nuvio-guide-pressure-control.sh $amount")
             val confirmed = android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).bufferedReader().use { it.readText().trim() }
-            check(confirmed == amount.toString()) { "Guest pressure control was not written" }
+            check(confirmed == amount.toString()) { "Guest pressure control readback mismatch: expected $amount, got ${confirmed.take(120)}" }
         }
         fun sample(stage: String, extra: JSONObject = JSONObject()) {
             val info = android.app.ActivityManager.MemoryInfo()

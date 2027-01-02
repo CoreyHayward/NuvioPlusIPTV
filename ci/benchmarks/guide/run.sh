@@ -26,6 +26,21 @@ adb push "${GUIDE_PRESSURE_HELPER:?guest pressure executable}" /data/local/tmp/n
 adb shell chmod 700 /data/local/tmp/nuvio-guest-pressure
 # All allocations happen in this disposable verified emulator, never on the CI host.
 pressure_target=/data/local/tmp/nuvio-guide-pressure-target
+# Older UiAutomation.executeShellCommand uses Runtime.exec; shell redirects
+# in the command string do not reliably run. Use a tiny actual shell script
+# with a numeric argument and verified readback instead.
+control=$(mktemp)
+cat > "$control" <<'CONTROL'
+#!/system/bin/sh
+case "$1" in ''|*[!0-9]*) exit 2;; esac
+[ "$1" -le 512 ] || exit 2
+printf '%s\n' "$1" > /data/local/tmp/nuvio-guide-pressure-target || exit 3
+cat /data/local/tmp/nuvio-guide-pressure-target
+CONTROL
+adb push "$control" /data/local/tmp/nuvio-guide-pressure-control.sh
+rm -f "$control"
+adb shell chmod 700 /data/local/tmp/nuvio-guide-pressure-control.sh
+[[ "$(adb shell sh /data/local/tmp/nuvio-guide-pressure-control.sh 0 | tr -d '\r')" == 0 ]]
 
 pkg=com.nuvio.livetv
 testclass=com.nuvio.tv.livetv.perf.LargeGuidePerformanceTest
