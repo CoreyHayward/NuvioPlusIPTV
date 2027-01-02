@@ -4,6 +4,10 @@ import java.util.concurrent.CancellationException
 
 /** Sports updates and score overlays during playback. */
 internal object SportsPlaybackPolicy {
+    /** The same video-idle policy applies during, not only before, a bulk automatic search. */
+    inline fun deferBackgroundChannelMatch(automaticBulk: Boolean, sportsVisible: Boolean, videoBusy: () -> Boolean): Boolean =
+        automaticBulk && !sportsVisible && videoBusy()
+
     /** A Sports selection only applies to the station that was actually tuned. */
     fun watchedEventId(
         channelKey: String?,
@@ -45,7 +49,7 @@ internal object SportsPlaybackPolicy {
 }
 
 /** Unwinds a guide search, releasing its database cursor and the shared heavy-work lock. */
-internal class SportsMatchDeferred : CancellationException("Sports matching deferred during movie playback")
+internal class SportsMatchDeferred : CancellationException("Sports matching deferred during playback")
 
 /** A cancelled or deferred operation must never be published as a successful empty result. */
 internal inline fun <T> sportsCatching(block: () -> T): Result<T> = try {

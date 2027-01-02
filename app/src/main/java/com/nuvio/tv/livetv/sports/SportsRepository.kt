@@ -93,6 +93,9 @@ class SportsRepository @Inject constructor(
     private val dir: File get() = sportsDir.apply { mkdirs() }
     // Targeted searches use the shared caches and supply their own cancellation context.
     private val automaticMatchJob = ThreadLocal<kotlinx.coroutines.Job?>()
+    // The bulk automatic round may continue into playback after passing its initial wait.
+    // Explicit single-game lookups must not inherit that off-screen deferral policy.
+    private val automaticBulkMatch = ThreadLocal<Boolean>()
     // Without the optional guide index, in every build. On a big guide it filled up after about 28 s of
     // work, was thrown away, and was started again at the next search; reading the guide itself takes one.
     private val matcher = SportsMatcher(guideDb, sportsDir, lowRam = MemoryBudget.isLowRamTier, checkpoint = ::matcherStep)
@@ -108,7 +111,9 @@ class SportsRepository @Inject constructor(
     }
 
     private fun matchingCheckpoint() {
-        if (com.nuvio.tv.livetv.data.BackgroundWork.onDemandPlaying.value) throw SportsMatchDeferred()
+        if (BackgroundWork.onDemandPlaying.value ||
+            SportsPlaybackPolicy.deferBackgroundChannelMatch(automaticBulkMatch.get() == true,
+                viewers.value > 0, ::videoBusy)) throw SportsMatchDeferred()
     }
 
     private fun requiredDuringPlayback(): Set<String> {
@@ -3091,9 +3096,14 @@ class SportsRepository @Inject constructor(
         if (viewers.value == 0) {
             BackgroundWork.awaitLiveTune()
             BackgroundWork.awaitRemoteIdle()
+            // Wait outside the heavy lock on retries, including the first quick search.
+            // A new playback start after this wait is handled by the matcher checkpoint.
+            awaitVideoIdle()
         }
-        if (quickOnly) runMatch(quickOnly = true)
-        else com.nuvio.tv.livetv.data.BackgroundWork.heavy { runMatch() }
+        withContext(automaticBulkMatch.asContextElement(true)) {
+            if (quickOnly) runMatch(quickOnly = true)
+            else BackgroundWork.heavy { runMatch() }
+        }
         true
     } catch (deferred: SportsMatchDeferred) {
         // The matcher has already closed its cursor and released the heavy lock. Keep the

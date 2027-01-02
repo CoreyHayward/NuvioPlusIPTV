@@ -82,4 +82,20 @@ class SportsPlaybackPolicyTest {
 
     private fun event(id: String, leagueId: String) =
         SportsEvent(id, leagueId, now, true, GameState.LIVE, "Game", null, null, null, null)
+
+    @Test fun `offscreen automatic channel search yields when playback starts`() {
+        var playing = false
+        val checkpoint = { SportsPlaybackPolicy.deferBackgroundChannelMatch(true, false) { playing } }
+        assertFalse(checkpoint())
+        playing = true
+        assertTrue(checkpoint())
+        playing = false
+        assertFalse(checkpoint())
+    }
+
+    @Test fun `visible Sports and targeted searches do not inherit background channel deferral`() {
+        assertFalse(SportsPlaybackPolicy.deferBackgroundChannelMatch(true, true) { error("Visible Sports does not wait for video") })
+        assertFalse(SportsPlaybackPolicy.deferBackgroundChannelMatch(false, false) { error("Targeted search does not wait for video") })
+    }
+
 }

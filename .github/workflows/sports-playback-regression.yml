@@ -1,0 +1,60 @@
+name: Guide experiment focused regression (isolated)
+on:
+  push:
+    branches: [experiments/tv-sports-playback-priority]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: guide-sports-playback-priority-regression-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CI_USE_DEBUG_SIGNING: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: vpn-android/native/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install CMake
+        run: |
+          if [ ! -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "cmake;3.22.1" || test -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          fi
+      - name: Run focused playback priority and scoring policy regressions
+        run: |
+          set -euo pipefail
+          # Compile the exact production code and the focused test class only.
+          # Other existing suites are not changed or claimed as passing.
+          backup=$(mktemp -d "$RUNNER_TEMP/sports-test-sources.XXXXXX")
+          test_path=com/nuvio/tv/livetv/sports/SportsPlaybackPolicyTest.kt
+          mv app/src/test/java "$backup/common"
+          mv app/src/testFull/java "$backup/full"
+          restore() {
+            mv app/src/test/java "$backup/focused"
+            mv "$backup/common" app/src/test/java
+            mv "$backup/full" app/src/testFull/java
+          }
+          trap restore EXIT
+          mkdir -p "$(dirname "app/src/test/java/$test_path")"
+          cp "$backup/common/$test_path" "app/src/test/java/$test_path"
+          chmod +x gradlew
+          ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.sports.SportsPlaybackPolicyTest' --stacktrace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guide-sports-playback-priority-regression-results
+          path: app/build/test-results/testFullDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14
