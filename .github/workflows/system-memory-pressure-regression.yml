@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 120
     env:
       CI_USE_DEBUG_SIGNING: 'true'
+      # Maven Central's canonical endpoint; repo1 returned HTTP 429.
+      JAVA_TOOL_OPTIONS: '-Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2'
     steps:
       - uses: actions/checkout@v4
         with:
