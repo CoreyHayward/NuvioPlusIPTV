@@ -46,7 +46,7 @@ run_one() {
     grep -Eq '^OK \(1 test\)' "$out/$label/$result.log"
     path="/sdcard/Android/data/$pkg/files/guide-perf-$result.json"
     adb pull "$path" "$out/$label/$result.json"
-    python3 -m json.tool "$out/$label/$result.json" >/dev/null
+    python3 -m json.tool "$out/$label/$result.json"
   }
   run_test seedFixture seed
   for i in 1 2 3; do

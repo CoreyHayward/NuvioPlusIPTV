@@ -159,6 +159,7 @@ class LargeGuidePerformanceTest {
             assertEquals("$base/playlist.m3u", sources.single().url)
         }
         val vm = AtomicReference<LiveTvViewModel?>()
+        val route = AtomicReference("")
         val frames = Collections.synchronizedList(mutableListOf<Long>())
         val dropped = AtomicInteger()
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, missed ->
@@ -180,6 +181,7 @@ class LargeGuidePerformanceTest {
                             val nav = rememberNavController()
                             NuvioNavHost(nav, startDestination = Screen.LiveTv.route)
                             val entry by nav.currentBackStackEntryAsState()
+                            SideEffect { route.set(entry?.destination?.route.orEmpty()) }
                             entry?.takeIf { it.destination.route == Screen.LiveTv.route }?.let { owner ->
                                 val model = hiltViewModel<LiveTvViewModel>(owner)
                                 SideEffect { vm.set(model) }
@@ -187,8 +189,20 @@ class LargeGuidePerformanceTest {
                         }
                     }
                 }
-                await(120_000, "Live TV model did not initialise") {
-                    vm.get()?.let { it.settingsLoaded.value && it.menuStyleLoaded.value && it.uiState.value.channels.isNotEmpty() } == true
+                // A Compose instrumentation rule drives the frame clock while waiting for UI
+                // idleness / a condition. Blocking the test thread with plain Thread.sleep
+                // here can leave the just-installed navigation composition unadvanced.
+                var lastLog = 0L
+                compose.waitUntil(180_000) {
+                    val model = vm.get()
+                    val state = model?.uiState?.value
+                    if (now() - lastLog >= 5_000) {
+                        android.util.Log.i("GuidePerf", "route=${route.get()} model=${model != null} settings=${model?.settingsLoaded?.value} menu=${model?.menuStyleLoaded?.value} rows=${state?.channels?.size} catalog=${state?.allVisibleChannels?.size} repository=${repo.channels.value.size}")
+                        lastLog = now()
+                    }
+                    route.get() == Screen.LiveTv.route && model?.let {
+                        it.settingsLoaded.value && it.menuStyleLoaded.value && it.uiState.value.channels.isNotEmpty()
+                    } == true
                 }
                 val model = requireNotNull(vm.get())
                 val firstRowsMs = now() - start
