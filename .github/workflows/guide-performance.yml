@@ -63,9 +63,16 @@ jobs:
           else
             echo '::warning::KVM device absent; emulator runner will detect whether software emulation is available.'
           fi
-      - name: Verify API25 TV image availability
+      - name: Verify emulator and API25 TV image availability
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "system-images;android-25;android-tv;x86" --channel=0
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "emulator" "platform-tools" "system-images;android-25;android-tv;x86" --channel=0
+          test -x "$ANDROID_HOME/emulator/emulator"
+          "$ANDROID_HOME/emulator/emulator" -version
+          bash -n ci/benchmarks/guide/start-emulator.sh
+          bash -n ci/benchmarks/guide/release-run.sh
+          python3 -m py_compile ci/benchmarks/guide/release-probe.py
+          test "$(head -1 ci/benchmarks/guide/start-emulator.sh)" = '#!/usr/bin/env bash'
       - name: Restore Gradle dependency and task caches
         id: gradle-cache
         uses: actions/cache/restore@v4
@@ -76,6 +83,7 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-${{ github.sha }}
           restore-keys: |
+            Linux-guide-gradle-v1-68a1e63bbbccb691a654ecfbd87bf50b36be2c319c166d50cecb8edcc2cec02a-a2d4c4e6233908982ea938825d9dca9dc362cc25
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:

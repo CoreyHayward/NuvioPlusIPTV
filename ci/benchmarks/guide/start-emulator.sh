@@ -1,4 +1,3 @@
-sed: -e expression #1, char 42: unknown option to `s'
 #!/usr/bin/env bash
 # Separate older Android TV API25 x86 image, same 1024 MiB and 384 MiB heap assertions.
 set -euo pipefail
@@ -9,7 +8,7 @@ export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
 mkdir -p "$ANDROID_AVD_HOME"
 sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
 image="system-images;android-25;android-tv;x86"
-"$sdk/sdkmanager" --install "platform-tools" "$image" --channel=0
+"$sdk/sdkmanager" --install "platform-tools" "emulator" "$image" --channel=0
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 timeout -k 3s 20s adb start-server
 echo no | "$sdk/avdmanager" create avd --force -n guide_perf --package "$image" --device tv_1080p
