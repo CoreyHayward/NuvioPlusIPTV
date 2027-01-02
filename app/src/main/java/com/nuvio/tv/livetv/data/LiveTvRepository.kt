@@ -1498,10 +1498,18 @@ class LiveTvRepository @Inject constructor(
         val channels = _channels.value
         if (channels.isEmpty()) return@withContext
         val hidden = prefs.currentHiddenEverywhere()
-        val nowHidden = channels.filter { hidden.hides(it.key, it.groupId) }.mapTo(HashSet()) { it.key }
         val skipped = loadSkipped() ?: emptySet() // older guides stored every channel
-        val keys = channels.mapTo(HashSet()) { it.key }
-        val shownAgain = skipped.filter { it in keys && it !in nowHidden }
+        // The common unchanged, fully-visible profile needs no catalogue scan at all.
+        if (!hidden.mayHideAny && skipped.isEmpty()) return@withContext
+        val indexed = (channels as? IndexedCatalogueRows)?.takeIf { it.isFullCatalogue }
+        val nowHidden = when {
+            !hidden.mayHideAny -> emptySet()
+            indexed != null -> indexed.catalogue.hiddenKeys(hidden::hides)
+            else -> channels.asSequence().filter { hidden.hides(it.key, it.groupId) }.mapTo(HashSet()) { it.key }
+        }
+        val presentSkipped = if (skipped.isEmpty()) emptySet() else if (indexed != null)
+            indexed.catalogue.intersectKeys(skipped) else channels.asSequence().map { it.key }.filter { it in skipped }.toSet()
+        val shownAgain = presentSkipped.filter { it !in nowHidden }
         if (shownAgain.isNotEmpty()) {
             LIVE_REPORT.add("Guide: ${shownAgain.size} channels shown again, reading their listings")
             setStatus(loading = true, message = statusText(R.string.iptv_repository_status_updating_guide))
@@ -1521,7 +1529,7 @@ class LiveTvRepository @Inject constructor(
             _programs.value = _programs.value - newlyHidden
         }
         _guideGeneration.value++
-        saveSkipped(skipped.filterTo(HashSet()) { it in keys } + newlyHidden)
+        saveSkipped(presentSkipped + newlyHidden)
         scheduleCompact()
     }
 

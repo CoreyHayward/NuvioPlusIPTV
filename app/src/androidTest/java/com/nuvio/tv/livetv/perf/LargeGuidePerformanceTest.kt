@@ -95,17 +95,22 @@ class LargeGuidePerformanceTest {
     private class PeakSampler : AutoCloseable {
         private val peakHeapKb = AtomicLong()
         private val peakPssKb = AtomicLong()
+        @Volatile var phase = "startup"
+        @Volatile private var heapPhase = "startup"
+        @Volatile private var pssPhase = "startup"
         private val thread = Thread({
             try {
                 while (!Thread.currentThread().isInterrupted) {
                     val used = Runtime.getRuntime().let { (it.totalMemory() - it.freeMemory()) / 1024 }
-                    peakHeapKb.accumulateAndGet(used) { a, b -> maxOf(a, b) }
-                    peakPssKb.accumulateAndGet(Debug.getPss()) { a, b -> maxOf(a, b) }
+                    val sampledPhase = phase
+                    if (used > peakHeapKb.get()) { heapPhase = sampledPhase; peakHeapKb.set(used) }
+                    val pss = Debug.getPss()
+                    if (pss > peakPssKb.get()) { pssPhase = sampledPhase; peakPssKb.set(pss) }
                     Thread.sleep(2_000)
                 }
             } catch (_: InterruptedException) { }
         }, "guide-perf-memory").apply { isDaemon = true; start() }
-        fun snapshot() = JSONObject().put("peakSampledHeapKb", peakHeapKb.get()).put("peakSampledPssKb", peakPssKb.get())
+        fun snapshot() = JSONObject().put("peakSampledHeapKb", peakHeapKb.get()).put("peakSampledPssKb", peakPssKb.get()).put("heapPeakPhase", heapPhase).put("pssPeakPhase", pssPhase)
         override fun close() { thread.interrupt(); thread.join(5_000) }
     }
     private fun shell(command: String): String =
@@ -230,6 +235,7 @@ class LargeGuidePerformanceTest {
                 }
                 val model = requireNotNull(vm.get())
                 val firstRowsMs = now() - start
+                peak.phase = "first-visible"
                 // Validate populated, visible guide (not just a loading screen or empty group).
                 val firstName = "Perf Channel 000001"
                 compose.waitUntil(120_000) {
@@ -237,16 +243,19 @@ class LargeGuidePerformanceTest {
                 }
                 compose.onAllNodes(hasText(firstName))[0].assertIsDisplayed()
                 val firstVisibleMs = now() - start
+                peak.phase = "first-programme"
                 // Require at least one real current listing before reporting a usable EPG.
                 compose.waitUntil(120_000) {
                     compose.onAllNodes(hasText("Perf Programme 000001", substring = true)).fetchSemanticsNodes().isNotEmpty()
                 }
                 val guideVisibleMs = now() - start
+                peak.phase = "catalogue-ready"
                 await(180_000, "Stored catalogue and group index did not restore") {
                     model.uiState.value.groups.count { it.title.startsWith("Perf Group ") } == (count + groupSize - 1) / groupSize &&
                         model.uiState.value.allVisibleChannels.size == count
                 }
                 val catalogueReadyMs = now() - start
+                peak.phase = "group-switches"
                 val requireIndexed=args.getString("guidePerfRequireIndexed")=="true"
                 val repoBackend=repo.channels.value.javaClass.simpleName
                 val catalogueBackend=model.uiState.value.allVisibleChannels.javaClass.simpleName
@@ -282,6 +291,7 @@ class LargeGuidePerformanceTest {
                 // Measure only the D-pad burst, excluding test setup and its semantic assertions.
                 scenario.onActivity { it.window.addOnFrameMetricsAvailableListener(listener, Handler(frameThread.looper)); attached = true }
                 shell("dumpsys gfxinfo "+context.packageName+" reset")
+                peak.phase = "paced-scroll"
                 val scrollStart = now()
                 repeat(30) {
                     instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -317,6 +327,7 @@ class LargeGuidePerformanceTest {
                 val validFrames = ns.size >= 10
                 fun percentile(p: Double) = ns[(ceil(p * ns.size).toInt() - 1).coerceIn(ns.indices)] / 1_000_000.0
                 val afterScroll=memory()
+                peak.phase = "sustained"
                 val sustained=now()
                 // Move through more real groups after frame collection; assert the exact rows,
                 // then exercise both indexed favorites and a name search (including app guide search).
@@ -361,6 +372,44 @@ class LargeGuidePerformanceTest {
                     .put("sustainedMs",now()-sustained).put("memoryAfterSustained",memory())
                     .put("furthestVisibleChannel", visibleNumbers.maxOrNull()).put("peakMemory", peak.snapshot()))
                 compose.waitForIdle()
+                if (label == "cached-3" && args.getString("guidePerfCheckFallback") == "true") {
+                    // Use the last disposable fixture only. These checks do not enter the
+                    // measured timing/peak results above, and the next arm starts clean.
+                    peak.phase = "fallback-visibility"
+                    val hiddenKey = repo.channels.value[1].key
+                    val firstGroup = groups[0]
+                    val hiddenGroup = groups[1]
+                    val lockedGroup = groups[2]
+                    val firstKey = repo.channels.value[0].key
+                    val thirdKey = repo.channels.value[2].key
+                    runBlocking {
+                        prefs.setChannelHidden(hiddenKey, true)
+                        prefs.setGroupHidden(hiddenGroup.id, true)
+                        prefs.updateSettings { it.copy(parentalPin="1234", channelSort=ChannelSort.PLAYLIST) }
+                        prefs.setGroupLocked(lockedGroup.id, true)
+                        prefs.setChannelOrder(firstGroup.id,listOf(thirdKey,firstKey))
+                    }
+                    instrumentation.runOnMainSync { model.selectGroup(firstGroup.id) }
+                    compose.waitUntil(180_000) {
+                        val st=model.uiState.value
+                        st.selectedGroupId==firstGroup.id && st.channels.size==groupSize-1 &&
+                            st.channels.firstOrNull()?.key==thirdKey &&
+                            st.allVisibleChannels.size==count-2*groupSize-1 &&
+                            st.groups.none { it.id==hiddenGroup.id } &&
+                            st.groups.any { it.id==lockedGroup.id && it.locked }
+                    }
+                    val st=model.uiState.value
+                    assertTrue("Fallback must exclude hidden and locked rows", st.allVisibleChannels.none {
+                        it.key==hiddenKey || it.groupId==hiddenGroup.id || it.groupId==lockedGroup.id
+                    })
+                    assertTrue("Unsupported settings must use the legacy visibility path", st.allVisibleChannels.javaClass.simpleName!="IndexedCatalogueRows")
+                    compose.waitUntil(30_000) { compose.onAllNodes(hasText("Perf Channel 000003")).fetchSemanticsNodes().isNotEmpty() }
+                    compose.onAllNodes(hasText("Perf Channel 000003"))[0].assertIsDisplayed()
+                    report("fallback",JSONObject().put("hiddenChannelExcluded",true)
+                        .put("hiddenGroupExcluded",true).put("lockedGroupExcluded",true)
+                        .put("customPlaylistOrderPreserved",true).put("visibleChannels",st.allVisibleChannels.size)
+                        .put("memory",memory()).put("peakMemoryIncludingFallback",peak.snapshot()))
+                }
             }
         } finally {
             if (attached) instrumentation.runOnMainSync { window.get()?.removeOnFrameMetricsAvailableListener(listener) }

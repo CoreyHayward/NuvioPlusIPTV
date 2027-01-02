@@ -92,7 +92,7 @@ class DiskCataloguePerformanceTest {
         val one=row(2,"UK: Channel 2")
         val duplicate=one.copy(url="https://example.invalid/alternate")
         val rows=listOf(row(10,"HD Channel 10"),one,row(4,"İstanbul", "h"),row(3,"Ⓒhannel 03"),
-            duplicate,row(1,"Sky One","h"),row(7,"CHANNÉL 7"),row(8,"iSTANBUL"),row(11,"ſky King"),row(12,"100% [HD]_test"),row(13,"Sky King"))
+            duplicate,row(1,"Sky One","h"),row(7,"CHANNÉL 7"),row(8,"iSTANBUL"),row(11,"ſky King"),row(12,"100% [HD]_test"),row(13,"Sky King"),row(14,"ESPN+ 1 - Team Alpha vs Team Beta (2027-01-02T12:00:00Z)"),row(15,"PPV 22 - Team Gamma vs Team Delta"),row(16,"Live | Team Alpha vs Team Beta | Sat 2 Jan 12:30pm GMT | ESPN+ PPV 10"))
         fun save(target:File,list:List<LiveChannel>) {
             val table=list.flatMap { listOf(it.sourceId,it.sourceName,it.groupId,it.group) + it.headers.keys +
                 listOfNotNull(it.catchup?.type,it.drm?.scheme) }.distinct().withIndex().associate { it.value to it.index }
@@ -154,6 +154,34 @@ class DiskCataloguePerformanceTest {
             assertEquals(unique.groupBy { it.sourceId }.mapValues { (_,v)->guideChannelSignature(v) },indexed.sourceSignatures())
             assertEquals(unique,raw.toList())
             assertEquals(unique.map { it.key },raw.metadataKeys())
+            for(sort in ChannelSort.entries) {
+                val expected=sortLiveTvChannels(unique,sort)
+                val a=raw.groupRows(null,sort); val b=raw.groupRows(null,sort)
+                assertEquals(expected,a.toList())
+                assertEquals(a,b); assertEquals(expected.hashCode(),a.hashCode())
+                assertEquals(expected.filter { it.name.contains("Sky",true) },a.namedCandidates { it.contains("Sky",true) })
+                val names=mutableListOf<Triple<String,String,String>>()
+                a.forEachName { key,name,group -> names+=Triple(key,name,group) }
+                assertEquals(expected.map { Triple(it.key,it.name,it.group) },names)
+                assertEquals(com.nuvio.tv.livetv.ui.GuideEventChannels(expected).slots,
+                    com.nuvio.tv.livetv.ui.GuideEventChannels(a).slots)
+                assertEquals(com.nuvio.tv.livetv.ui.GuideEventChannels(expected).eventNames(),
+                    com.nuvio.tv.livetv.ui.GuideEventChannels(a).eventNames())
+            }
+            val logo=raw.mapLogos { ch -> ch.copy(logo="https://example.invalid/edited") }
+            assertNotEquals(raw,logo)
+            assertEquals(unique.map { it.copy(logo="https://example.invalid/edited") },logo)
+            assertNotEquals(raw,raw.groupRows(null,ChannelSort.NUMBER))
+            val hidden = com.nuvio.tv.livetv.data.HiddenEverywhere(listOf(
+                com.nuvio.tv.livetv.data.HiddenView(setOf(unique[0].key),setOf("h")),
+                com.nuvio.tv.livetv.data.HiddenView(setOf(unique[0].key),emptySet())))
+            assertTrue(hidden.mayHideAny)
+            assertEquals(unique.filter { hidden.hides(it.key,it.groupId) }.map { it.key }.toSet(),indexed.hiddenKeys(hidden::hides))
+            val notHidden = com.nuvio.tv.livetv.data.HiddenEverywhere(listOf(
+                com.nuvio.tv.livetv.data.HiddenView(emptySet(),emptySet()),
+                com.nuvio.tv.livetv.data.HiddenView(setOf(unique[0].key),setOf("h"))))
+            assertFalse(notHidden.mayHideAny)
+            assertTrue(indexed.hiddenKeys(notHidden::hides).isEmpty())
             val user=LiveUserState(favorites=listOf(unique[3].key,unique[0].key),recent=listOf(unique[2].key,unique[1].key))
             for(sort in ChannelSort.entries) for(groupSort in listOf("custom","playlist","name")) for(showAll in listOf(true,false)) {
                 val settings=LiveTvSettings(channelSort=sort,groupSort=groupSort,showAllChannelsGroup=showAll,groupDuplicateChannels=false)
@@ -180,6 +208,24 @@ class DiskCataloguePerformanceTest {
             assertNull(prepareIndexedGuideLists(raw,user.copy(hiddenPlaylists=setOf("playlist")),settings,null,null,raw,emptyMap()))
             assertNull(prepareIndexedGuideLists(raw,user.copy(groupOrder=listOf("h","g")),settings,null,null,raw,emptyMap()))
             assertNull(prepareIndexedGuideLists(raw,user,settings,null,null,raw,mapOf("spot" to true)))
+            for ((fallbackUser,fallbackSettings) in listOf(
+                user.copy(hiddenChannels=setOf(unique[0].key)) to settings,
+                user.copy(hiddenGroups=setOf("h")) to settings,
+                user.copy(lockedGroups=setOf("h")) to settings.copy(parentalPin="1234"),
+                user.copy(channelOrder=mapOf("g" to listOf(unique[3].key,unique[0].key))) to settings.copy(channelSort=ChannelSort.PLAYLIST),
+                user.copy(groupOrder=listOf("h","g")) to settings
+            )) {
+                val eager=prepareGuideLists(unique,fallbackUser,fallbackSettings)
+                val fallback=prepareGuideLists(raw,fallbackUser,fallbackSettings)
+                for(group in listOf(ChannelGroup.ALL,ChannelGroup.FAVORITES,"g","h",ChannelGroup.SEARCH)) {
+                    val q=if(group==ChannelGroup.SEARCH) "channel" else ""
+                    val a=eager.select(group,q,true,false,emptySet())
+                    val b=fallback.select(group,q,true,false,emptySet())
+                    assertEquals(a.groups,b.groups)
+                    assertEquals(a.channels,b.channels.toList())
+                    assertEquals(a.allVisibleChannels,b.allVisibleChannels.toList())
+                }
+            }
             assertEquals(unique.size,raw.size)
         }
         // Old file without a complete trailer is a cache miss, not an exception.

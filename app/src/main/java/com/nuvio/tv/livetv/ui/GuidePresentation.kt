@@ -1,6 +1,7 @@
 package com.nuvio.tv.livetv.ui
 
 import com.nuvio.tv.livetv.data.isExplicitGuidePlaceholder
+import com.nuvio.tv.livetv.data.IndexedCatalogueRows
 import com.nuvio.tv.livetv.guide.GuideEventTitles
 import com.nuvio.tv.livetv.model.EpgProgram
 import com.nuvio.tv.livetv.model.LiveChannel
@@ -28,14 +29,16 @@ internal class GuideEventChannels(private val channels: List<LiveChannel>) {
     val slots = EventGuidePrograms.slots(channels)
 
     fun eventNames(): Map<String, EventName> = buildMap {
-        for (channel in channels) {
-            val title = GuideEventTitles.dedicatedTitle(channel.name, channel.group, slots[channel.key]?.title) ?: continue
-            put(channel.key, when {
+        fun visit(key: String, name: String, group: String) {
+            val title = GuideEventTitles.dedicatedTitle(name, group, slots[key]?.title) ?: return
+            put(key, when {
                 GuideEventTitles.isClearlyNonEnglish(title) -> EventName.NON_ENGLISH
                 GuideEventTitles.isGenericSlotTitle(title) -> EventName.SLOT_NUMBER
                 else -> EventName.READABLE
             })
         }
+        if (channels is IndexedCatalogueRows) channels.forEachName(::visit)
+        else for (channel in channels) visit(channel.key, channel.name, channel.group)
     }
 }
 

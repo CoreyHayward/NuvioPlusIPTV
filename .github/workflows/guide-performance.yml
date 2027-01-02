@@ -1,7 +1,7 @@
-name: API25 low-memory indexed guide comparison (isolated)
+name: 1GB indexed metadata-only consumers (isolated)
 on:
   push:
-    branches: [experiments/tv-indexed-catalogue-api28]
+    branches: [experiments/tv-indexed-metadata-consumers]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -75,7 +75,7 @@ jobs:
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:
-          BASE_SHA: a320e4c6ee332a1810fe64d1d39c7baebdf18b62
+          BASE_SHA: 7d20598acf82c3198534e7e9f0ecfe2bedd97118
         run: |
           set -euo pipefail
           # The benchmark is self-contained. Existing upstream AndroidTest sources
@@ -151,7 +151,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: api25-indexed-guide-results
+          name: api25-indexed-metadata-results
           path: out/
           if-no-files-found: warn
           retention-days: 14

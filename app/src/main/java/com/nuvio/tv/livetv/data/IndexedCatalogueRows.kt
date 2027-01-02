@@ -37,6 +37,32 @@ internal class IndexedCatalogueRows private constructor(
         }
     }
 
+    // StateFlow and Compose compare immutable views frequently. Comparing identical
+    // metadata and projection instances must not decode every channel on the UI thread.
+    // Different projections and ordinary Lists retain full structural equality semantics.
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other is IndexedCatalogueRows && catalogue === other.catalogue) {
+            if (size != other.size) return false
+            if (transform === other.transform && offsets.contentEquals(other.offsets)) return true
+            // The projection cannot alter keys. For a unique catalogue, differing positions
+            // imply differing record keys even if logo overlays happen to match.
+            if (catalogue.hasUniqueKeys() && !offsets.contentEquals(other.offsets)) return false
+        }
+        return super.equals(other)
+    }
+
+    override fun hashCode(): Int = super.hashCode()
+
+    fun namedCandidates(matches: (String) -> Boolean): List<LiveChannel> =
+        if (isFullCatalogue) catalogue.namedCandidates(sort, matches).map(transform)
+        else filter { matches(it.name) }
+
+    fun forEachName(visit: (String, String, String) -> Unit) {
+        if (isFullCatalogue) catalogue.forEachName(sort, visit)
+        else forEach { visit(it.key, it.name, it.group) }
+    }
+
     /** The entire displayed view still has its exact size; only nearby rows are decoded. */
     fun prime(index:Int=0) { if(index in indices) get(index) }
 

@@ -3153,6 +3153,10 @@ class LiveTvPreferences @Inject internal constructor(
 data class HiddenView(val channels: Set<String>, val groups: Set<String>, val kept: Set<String> = emptySet())
 
 data class HiddenEverywhere(private val views: List<HiddenView>) {
+    /** A profile without any hidden channels/groups means no channel is hidden everywhere. */
+    internal val mayHideAny: Boolean get() = views.isNotEmpty() &&
+        views.all { it.channels.isNotEmpty() || it.groups.isNotEmpty() }
+
     /**
      * True when no profile shows this channel (hidden itself, or its group is). A channel in
      * Favorites, in a group you made, or copied into another group is shown: its listings are

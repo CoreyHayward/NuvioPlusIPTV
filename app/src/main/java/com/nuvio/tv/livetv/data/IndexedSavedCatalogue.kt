@@ -81,12 +81,48 @@ internal class IndexedSavedCatalogue private constructor(
         db.rawQuery("SELECT offset FROM channel WHERE channel_key=? ORDER BY ordinal ${if (last) "DESC" else "ASC"} LIMIT 1",
             arrayOf(key)).use { if (it.moveToFirst()) it.getLong(0) else null }
 
+    // At most three full-catalogue primitive arrays (one per sort). Immutable views share
+    // these instead of repeating the same 60k-offset SQLite query on each settings emission.
+    private val fullOffsets = mutableMapOf<ChannelSort, LongArray>()
+
     /** Positions, not channel objects, are kept in a sorted immutable row view. */
     @Synchronized internal fun offsets(groupId: String?, sort: ChannelSort): LongArray {
+        if (groupId == null) fullOffsets[sort]?.let { return it }
         val where = if (groupId == null) "" else " WHERE group_id=?"
         val filter = groupId?.let { arrayOf(it) } ?: emptyArray()
-        return db.rawQuery("SELECT offset FROM channel$where ORDER BY ${order(sort)}", filter).use { cursor ->
+        val positions = db.rawQuery("SELECT offset FROM channel$where ORDER BY ${order(sort)}", filter).use { cursor ->
             LongArray(cursor.count) { check(cursor.moveToNext()); cursor.getLong(0) }
+        }
+        if (groupId == null) fullOffsets[sort] = positions
+        return positions
+    }
+
+    /** Iterate only lightweight indexed metadata, in the original view order. A read-only
+     * SQLite query does not hold the record reader lock during each predicate/regex evaluation.
+     * Actual channel records are decoded only for the small number of accepted event slots. */
+    internal fun namedCandidates(sort: ChannelSort, matches: (String) -> Boolean): List<LiveChannel> = buildList {
+        db.rawQuery("SELECT name,offset FROM channel ORDER BY ${order(sort)}", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                if (matches(cursor.getString(0))) {
+                    val offset = cursor.getLong(1)
+                    add(synchronized(this@IndexedSavedCatalogue) { read(offset) })
+                }
+            }
+        }
+    }
+
+    internal fun forEachName(sort: ChannelSort, visit: (String, String, String) -> Unit) {
+        db.rawQuery("SELECT channel_key,name,group_title FROM channel ORDER BY ${order(sort)}", null).use { cursor ->
+            while (cursor.moveToNext()) visit(cursor.getString(0), cursor.getString(1), cursor.getString(2))
+        }
+    }
+
+    internal fun hiddenKeys(hides: (String, String) -> Boolean): Set<String> = buildSet {
+        db.rawQuery("SELECT channel_key,group_id FROM channel", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val key = cursor.getString(0)
+                if (hides(key, cursor.getString(1))) add(key)
+            }
         }
     }
 

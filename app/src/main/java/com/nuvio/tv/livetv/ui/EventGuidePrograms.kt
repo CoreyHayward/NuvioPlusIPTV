@@ -1,6 +1,7 @@
 package com.nuvio.tv.livetv.ui
 
 import com.nuvio.tv.livetv.data.isExplicitGuidePlaceholder
+import com.nuvio.tv.livetv.data.IndexedCatalogueRows
 import com.nuvio.tv.livetv.model.ChannelNameSchedule
 import com.nuvio.tv.livetv.model.EpgProgram
 import com.nuvio.tv.livetv.model.LiveChannel
@@ -66,7 +67,12 @@ internal object EventGuidePrograms {
     fun slots(channels: List<LiveChannel>): Map<String, Slot> = buildMap {
         val liveMatcher = liveSlotName.toPattern().matcher("")
         val slotMatcher = slotName.toPattern().matcher("")
-        for (channel in channels) {
+        // Reuse the exact candidate matchers against the indexed name column. Only feeds
+        // that match one of these two existing grammars need a decoded channel record.
+        val candidates = if (channels is IndexedCatalogueRows) channels.namedCandidates { name ->
+            liveMatcher.reset(name).matches() || slotMatcher.reset(name).matches()
+        } else channels
+        for (channel in candidates) {
             val live = parseLiveSlot(channel, liveMatcher)
             if (live != null) {
                 put(channel.key, live)
