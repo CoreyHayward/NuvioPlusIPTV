@@ -68,6 +68,10 @@ jobs:
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "emulator" "platform-tools" "system-images;android-25;android-tv;x86" --channel=0
           test -x "$ANDROID_HOME/emulator/emulator"
+          if ! ldconfig -p | grep -F 'libpulse.so.0' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libpulse0
+          fi
           "$ANDROID_HOME/emulator/emulator" -version
           bash -n ci/benchmarks/guide/start-emulator.sh
           bash -n ci/benchmarks/guide/release-run.sh
