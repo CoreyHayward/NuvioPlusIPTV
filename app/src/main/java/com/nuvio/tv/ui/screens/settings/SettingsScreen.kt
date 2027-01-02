@@ -649,7 +649,14 @@ fun SettingsScreen(
                 val now = android.os.SystemClock.uptimeMillis()
                 val msSinceLast = now - lastRailFocusChangeMs
                 lastRailFocusChangeMs = now
-                if (msSinceLast > SETTINGS_TAB_FOCUS_SELECT_DELAY_MS) {
+                if (MemoryBudget.isLowRamTier) {
+                    // Let the rail respond immediately; avoid composing a succession of
+                    // expensive detail panes during navigation on a small box. An explicit
+                    // click or direction into the detail still uses onSectionClick.
+                    delay(200L)
+                    com.nuvio.tv.RemoteMotion.awaitIdle()
+                    if (focusedTabCategory == category) selectFocusedTab(category)
+                } else if (msSinceLast > SETTINGS_TAB_FOCUS_SELECT_DELAY_MS) {
                     selectFocusedTab(category)
                 } else {
                     delay(SETTINGS_TAB_FOCUS_SELECT_DELAY_MS)

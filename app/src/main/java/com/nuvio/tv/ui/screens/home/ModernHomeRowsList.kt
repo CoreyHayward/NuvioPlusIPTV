@@ -200,6 +200,10 @@ internal fun ModernHomeRowsList(
             .collectLatest { lastVisibleRowIndex ->
                 val constrained = MemoryBudget.isLowRamTier
                 com.nuvio.tv.RemoteMotion.awaitIdle()
+                if (constrained) {
+                    BackgroundWork.awaitRemoteQuiet()
+                    if (BackgroundWork.remoteInputActive()) return@collectLatest
+                }
                 withContext(Dispatchers.IO) {
                     for (rowOffset in 1..prefetchAheadRows) {
                         val row = latestCarouselRowsForImagePrefetch.value.list

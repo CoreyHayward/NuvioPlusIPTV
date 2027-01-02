@@ -1,7 +1,7 @@
-name: 1GB app-wide navigation baseline (isolated)
+name: 1GB app-wide quiet navigation comparison (isolated)
 on:
   push:
-    branches: [experiments/tv-app-wide-navigation-baseline]
+    branches: [experiments/tv-app-wide-quiet-navigation]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -88,7 +88,7 @@ jobs:
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:
-          BASE_SHA: ${{ inputs.baseline_sha || '' }}
+          BASE_SHA: ${{ inputs.baseline_sha || '8d69489fa1dfe3d0327669a440e31f795fe6c1d4' }}
         run: |
           set -euo pipefail
           # The benchmark is self-contained. Existing upstream AndroidTest sources

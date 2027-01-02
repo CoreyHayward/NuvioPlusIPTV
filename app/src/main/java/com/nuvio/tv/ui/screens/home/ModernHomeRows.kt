@@ -825,6 +825,14 @@ internal fun ModernRowSection(
                 .distinctUntilChanged()
                 .collectLatest { lastVisibleIndex ->
                     if (lastVisibleIndex < 0) return@collectLatest
+                    // On small boxes, speculative decoding competes with the visible card
+                    // and the next focus move. collectLatest cancels this wait when scrolling
+                    // continues; the visible AsyncImage requests are unchanged.
+                    if (constrained) {
+                        delay(350L)
+                        BackgroundWork.awaitRemoteQuiet()
+                        if (BackgroundWork.remoteInputActive()) return@collectLatest
+                    }
                     val currentItems = currentRowState.value.items.list
                     withContext(Dispatchers.IO) {
                         for (i in (lastVisibleIndex + 1)..(lastVisibleIndex + ahead)) {
