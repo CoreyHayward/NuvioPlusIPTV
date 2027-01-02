@@ -387,11 +387,17 @@ class LiveTvViewModel @Inject constructor(
 
     // Custom group listing filters contributed by ghbarker (2026) for Nuvio + IPTV.
     // https://github.com/homelessbrian/NuvioPlusIPTV/pull/382
-    private class FilteredGuideChannels(
+    internal class FilteredGuideChannels(
         val shown: List<LiveChannel>,
         val all: List<LiveChannel> = shown,
         val placements: Map<String, Boolean> = emptyMap(),
-    )
+    ) {
+        // With no active filter, guide coverage updates reuse the immutable channel
+        // lists. Don't prepare the entire lineup again just because a wrapper changed.
+        // Distinct snapshots must still reach the guide even if their sizes match.
+        fun sameInputs(other: FilteredGuideChannels): Boolean =
+            shown === other.shown && all === other.all && placements == other.placements
+    }
 
     private val guideFilteredChannels = combine(
         displayChannels, repository.guideChannels,
@@ -416,7 +422,8 @@ class LiveTvViewModel @Inject constructor(
             }.mapTo(HashSet()) { it.key }
             FilteredGuideChannels(shown.filter { it.key in allowed }, shown, placements)
         }
-    }.flowOn(Dispatchers.Default)
+    }.distinctUntilChanged { before, after -> before.sameInputs(after) }
+        .flowOn(Dispatchers.Default)
 
     private val stationIndex = combine(repository.guideChannels, prefs.playlists.map { list -> list.filterNot { it.sportsOnly }.map { it.id } }.distinctUntilChanged(),
         prefs.settings.distinctUntilChanged { a, b -> a.groupDuplicateChannels == b.groupDuplicateChannels &&
@@ -426,6 +433,10 @@ class LiveTvViewModel @Inject constructor(
         channels.size to if (options.groupDuplicateChannels) {
             GuideStations.build(channels, options, sources, GuideStationCache.fileIn(recorder.appContext.cacheDir))
         } else null
+    }.distinctUntilChanged { before, after ->
+        // When backup grouping is off, station-index emissions of the same
+        // catalogue size are informational only; displayChannels carries changes.
+        before.first == after.first && before.second === after.second
     }.flowOn(BackgroundWork.channelIndexing)
         // uiState already collects this for the ViewModel's lifetime. Start matching alongside
         // the other Guide inputs, without queuing older catalogues while the UI attaches.
