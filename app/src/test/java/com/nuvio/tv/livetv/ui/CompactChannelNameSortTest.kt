@@ -1,7 +1,6 @@
 package com.nuvio.tv.livetv.ui
 
 import com.nuvio.tv.livetv.model.LiveChannel
-import java.lang.management.ManagementFactory
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.random.Random
@@ -46,9 +45,20 @@ class CompactChannelNameSortTest {
         val list=List(60000){ i -> row(i,"UK: Channel ${(i*7919)%60000}") }
         val sorted=reference(list)
         assertEquals(sorted,ChannelNameSort.sort(list))
-        val bean=ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
-        if (bean?.isThreadAllocatedMemorySupported==true && !bean.isThreadAllocatedMemoryEnabled) bean.isThreadAllocatedMemoryEnabled=true
-        fun allocated()=if(bean?.isThreadAllocatedMemoryEnabled==true) bean.getThreadAllocatedBytes(Thread.currentThread().id) else -1L
+        // Android's compile stubs exclude JDK management modules even for host tests.
+        // Resolve the public JDK interfaces reflectively; fail if counters are unavailable.
+        val factory=Class.forName("java.lang.management.ManagementFactory")
+        val bean=factory.getMethod("getThreadMXBean").invoke(null)
+        val allocatedMemory=Class.forName("com.sun.management.ThreadMXBean")
+        assertTrue(allocatedMemory.isInstance(bean))
+        assertTrue(allocatedMemory.getMethod("isThreadAllocatedMemorySupported").invoke(bean) as Boolean)
+        val enabled=allocatedMemory.getMethod("isThreadAllocatedMemoryEnabled")
+        if (!(enabled.invoke(bean) as Boolean)) {
+            allocatedMemory.getMethod("setThreadAllocatedMemoryEnabled", Boolean::class.javaPrimitiveType!!).invoke(bean,true)
+        }
+        assertTrue(enabled.invoke(bean) as Boolean)
+        val counter=allocatedMemory.getMethod("getThreadAllocatedBytes", Long::class.javaPrimitiveType!!)
+        fun allocated():Long=(counter.invoke(bean,Thread.currentThread().id) as Long).also { assertTrue(it>=0L) }
         fun measure(block:()->List<LiveChannel>):Pair<Long,Long>{
             val a=allocated(); val start=System.nanoTime(); val result=block(); val ns=System.nanoTime()-start
             val bytes=allocated()-a
