@@ -1,6 +1,6 @@
 sed: -e expression #1, char 42: unknown option to `s'
 #!/usr/bin/env bash
-# Separate older Android TV API28 x86 image, same 1024 MiB and 384 MiB heap assertions.
+# Separate older Android TV API25 x86 image, same 1024 MiB and 384 MiB heap assertions.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 out=$(realpath "${1:?output directory}")
@@ -8,7 +8,7 @@ mkdir -p "$out"
 export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
 mkdir -p "$ANDROID_AVD_HOME"
 sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
-image="system-images;android-28;android-tv;x86"
+image="system-images;android-25;android-tv;x86"
 "$sdk/sdkmanager" --install "platform-tools" "$image" --channel=0
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 timeout -k 3s 20s adb start-server
@@ -68,7 +68,7 @@ for attempt in $(seq 1 100); do
   sleep 3
 done
 [[ "$ready" == true ]] || { echo "TV emulator did not remain stable"; exit 1; }
-[[ "$(timeout -k 2s 10s adb shell getprop ro.build.version.sdk | tr -d '\r')" == 28 ]] || { echo "Expected API28"; exit 1; }
+[[ "$(timeout -k 2s 10s adb shell getprop ro.build.version.sdk | tr -d '\r')" == 25 ]] || { echo "Expected API25"; exit 1; }
 echo "Guest heap: $(timeout -k 2s 10s adb shell getprop dalvik.vm.heapsize)"
 grep MemTotal "$out/device-memory.txt"
 python3 - "$out/device-memory.txt" "${GUIDE_RAM_MIB:-1536}" <<'PY'
