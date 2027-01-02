@@ -44,4 +44,28 @@ assert configured in (1024, 1536) and configured - 150 <= mem <= configured, (co
 print(f"Verified guest RAM: {mem:.1f} MiB (configured {configured})")
 PY
 [[ "$(adb shell getprop dalvik.vm.heapsize | tr -d '\r')" == 384m ]] || { echo "Unexpected guest heap"; exit 1; }
+# The default Google TV image repeatedly ran out of swap before seeding 60k
+# fixtures at 1GB. A disposable lean image without unrelated Google background
+# services is closer to Fire OS in that respect, but is explicitly labeled and
+# cannot be compared across images. Both arms have identical disabled packages.
+if [[ "${GUIDE_LEAN_EMULATOR:-false}" == true ]]; then
+  [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == 1 ]]
+  adc=(com.google.android.gms com.android.vending com.google.android.play.games com.google.android.apps.mediashell com.google.android.federatedcompute com.google.android.ondevicepersonalization.services com.google.android.syncadapters.calendar)
+  adb shell pm list packages --user 0 | tr -d '\r' > "$out/packages-before.txt"
+  for pkg in "${adc[@]}"; do
+    if grep -Fxq "package:$pkg" "$out/packages-before.txt"; then
+      adb shell pm disable-user --user 0 "$pkg" | tee -a "$out/disabled-background-packages.txt"
+      adb shell am force-stop "$pkg"
+    fi
+  done
+  adb shell pm list packages -d --user 0 | tr -d '\r' > "$out/packages-disabled.txt"
+  for pkg in com.google.android.gms com.android.vending com.google.android.apps.mediashell; do
+    if grep -Fxq "package:$pkg" "$out/packages-before.txt"; then
+      grep -Fxq "package:$pkg" "$out/packages-disabled.txt"
+    fi
+  done
+  sleep 15
+  adb shell cat /proc/meminfo > "$out/lean-idle-memory.txt"
+  adb shell dumpsys meminfo > "$out/lean-idle-process-memory.txt"
+fi
 bash "$root/ci/benchmarks/guide/run.sh" "$out"

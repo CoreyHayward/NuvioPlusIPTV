@@ -1,7 +1,7 @@
 name: Large IPTV guide performance (isolated)
 on:
   push:
-    branches: [experiments/tv-guide-android-comparison]
+    branches: [experiments/tv-guide-1gb-lean-emulator]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -25,10 +25,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ram: [1536, 1024]
+        ram: [1024]
     env:
       CI_USE_DEBUG_SIGNING: 'true'
       GUIDE_RAM_MIB: ${{ matrix.ram }}
+      GUIDE_LEAN_EMULATOR: 'true'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -167,11 +168,12 @@ jobs:
       - name: Summarise verified measurements
         run: |
           python3 ci/benchmarks/guide/summarize.py out | tee out/summary.md
+          printf "\n1GB Android TV guest with selected Google background packages disabled in both arms (not a stock Google TV or Firestick OS).\n" | tee -a out/summary.md
           cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: guide-performance-results-${{ matrix.ram }}
+          name: guide-performance-results-lean-${{ matrix.ram }}
           path: out/
           if-no-files-found: warn
           retention-days: 14
