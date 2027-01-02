@@ -56,6 +56,8 @@ run_one() {
   for i in 1 2 3; do
     run_test cachedGuideNavigation "cached-$i"
   done
+  # Extra real horizontal navigation journey, not part of the timed median.
+  run_test cachedGuideNavigation programme-check
   # Separate traced pass: never include its timings in the three measured iterations.
   if [[ "${GUIDE_CAPTURE_TRACE:-false}" == true ]] && adb shell command -v perfetto >/dev/null 2>&1; then
     trace="/data/misc/perfetto-traces/guide-perf-$label.perfetto-trace"

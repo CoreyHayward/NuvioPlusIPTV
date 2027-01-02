@@ -1394,18 +1394,26 @@ internal fun MuiGuide(
                                     val schedule = p.channelNameSchedule
                                     val live = schedule == null && p.isLive(now)
                                     val replay = schedule == null && !p.isLive(now) && replayable(ch, p)
-                                    // "(New)", "New:", "Live:" and small raised marks in the title become NEW / LIVE tags.
-                                    val title = if (english) p.preferredEnglishEventTitle() ?: p.title else p.title
-                                    val marks = com.nuvio.tv.livetv.ui.titleMarks(title)
-                                    val scheduleText = schedule?.let {
-                                        stringResource(if (it == com.nuvio.tv.livetv.model.ChannelNameSchedule.ESTIMATED_END) R.string.livetv_guide_channel_name_estimated else R.string.livetv_guide_channel_name_schedule)
-                                    }
                                     GuideCell(
-                                        x = x, w = w, title = marks.title, live = live, past = p.stopMs <= now,
+                                        x = x, w = w, title = p.title, live = live, past = p.stopMs <= now,
                                         render = drawRange == null || (s <= drawRange.last && e >= drawRange.first),
-                                        liveTag = schedule == null && marks.live && p.stopMs > now, newTag = schedule == null && marks.isNew,
                                         twoLineTitle = settings.twoLineProgramTitles,
-                                        times = scheduleText ?: if (settings.showProgramTimes && w > 64.dp) com.nuvio.tv.livetv.ui.formatRange(p.startMs, p.stopMs, settings.use24HourClock) else null,
+                                        // Keep the complete focus path even for off-screen shows, but
+                                        // only prepare labels, tags and clock strings when drawn/focused.
+                                        programLabel = {
+                                            val title = remember(p, english) {
+                                                if (english) p.preferredEnglishEventTitle() ?: p.title else p.title
+                                            }
+                                            val marks = remember(title) { com.nuvio.tv.livetv.ui.titleMarks(title) }
+                                            val scheduleText = schedule?.let {
+                                                stringResource(if (it == com.nuvio.tv.livetv.model.ChannelNameSchedule.ESTIMATED_END) R.string.livetv_guide_channel_name_estimated else R.string.livetv_guide_channel_name_schedule)
+                                            }
+                                            GuideCellLabel(marks.title,
+                                                schedule == null && marks.live && p.stopMs > now,
+                                                schedule == null && marks.isNew,
+                                                scheduleText ?: if (settings.showProgramTimes && w > 64.dp)
+                                                    com.nuvio.tv.livetv.ui.formatRange(p.startMs, p.stopMs, settings.use24HourClock) else null)
+                                        },
                                         // The bar runs to the now line: measured across the part of the show that's on screen
                                         // (the block is cut at the window's left edge), not the whole show.
                                         progress = if (live) ((ppm * ((now - windowStart) / 60_000f) - x - GUIDE_ROW_INSET) / (w - GUIDE_ROW_INSET * 2).coerceAtLeast(1.dp)).coerceIn(0f, 1f) else 0f,
@@ -2114,6 +2122,9 @@ private fun GuideGapCell(
     }
 }
 
+/** Text for a program cell, resolved only when its focusable box needs painting. */
+internal data class GuideCellLabel(val title: String, val liveTag: Boolean, val newTag: Boolean, val times: String?)
+
 @Composable
 internal fun GuideCell(
     x: androidx.compose.ui.unit.Dp,
@@ -2138,6 +2149,7 @@ internal fun GuideCell(
     onFocus: () -> Unit,
     onOk: () -> Unit,
     onLong: () -> Unit,
+    programLabel: (@Composable () -> GuideCellLabel)? = null,
     onFocusChange: ((Boolean) -> Unit)? = null,
 ) {
     MuiFocusBox(
@@ -2154,6 +2166,7 @@ internal fun GuideCell(
     ) { focused ->
         // The outer focusable box keeps its exact width and position, including during fast-forward.
         if (!render && !focused) return@MuiFocusBox
+        val label = programLabel?.invoke() ?: GuideCellLabel(title, liveTag, newTag, times)
         val accent = Mui.accent
         val fill = if (focused) Mui.Focus else if (live) accent.copy(alpha = 0.14f) else Mui.Sheer
         // Only the highlight and progress bars touch the edge. A rounded background
@@ -2185,7 +2198,7 @@ internal fun GuideCell(
             val marquee = focused && !moving()
             // Tight rows without show times: only a show with a line under its title is drawn smaller.
             val tight = LocalGuideTightRows.current
-            val lineScale = if (tight != null && times != null) (tight.underTitleScale / tight.textScale).coerceAtMost(1f) else 1f
+            val lineScale = if (tight != null && label.times != null) (tight.underTitleScale / tight.textScale).coerceAtMost(1f) else 1f
             val textDensity = LocalDensity.current
             androidx.compose.runtime.CompositionLocalProvider(
                 LocalDensity provides if (lineScale == 1f) textDensity
@@ -2200,15 +2213,15 @@ internal fun GuideCell(
                 )
             }
             MuiText(
-                title, size = 17, weight = FontWeight.SemiBold, marquee = marquee,
-                maxLines = if (twoLineTitle && times == null) 2 else 1,
+                label.title, size = 17, weight = FontWeight.SemiBold, marquee = marquee,
+                maxLines = if (twoLineTitle && label.times == null) 2 else 1,
                 color = if (past && !focused) Mui.Dim else Mui.Text,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (liveTag) GuideTitleTag(stringResource(R.string.home_hero_live), Mui.Live, Modifier.guideTitleAccessory())
-            if (newTag) GuideTitleTag(stringResource(R.string.iptv_panel_new), Mui.accent, Modifier.guideTitleAccessory())
+            if (label.liveTag) GuideTitleTag(stringResource(R.string.home_hero_live), Mui.Live, Modifier.guideTitleAccessory())
+            if (label.newTag) GuideTitleTag(stringResource(R.string.iptv_panel_new), Mui.accent, Modifier.guideTitleAccessory())
             }
-            if (times != null) MuiText(times, size = 13, color = Mui.Dim, maxLines = 1, marquee = marquee)
+            if (label.times != null) MuiText(label.times, size = 13, color = Mui.Dim, maxLines = 1, marquee = marquee)
             }
             }
         }

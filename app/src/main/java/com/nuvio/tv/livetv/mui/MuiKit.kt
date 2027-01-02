@@ -915,7 +915,7 @@ internal fun MuiFocusBox(
     // The fill and the cursor bar are drawn from the same state in the same frame, so they can never disagree.
     val fillAlpha = if (focused) 1f else 0f
     // The focus ring, stroke and glow follow the accent colour of Settings > Appearance (read through Mui, like the pills).
-    val ringColor = Mui.accent
+    val ringColor = if (ring || glow) Mui.accent else Color.Unspecified
     // Guide cells opt out of scaling. They don't need an animation or a graphics layer per cell.
     val zoom = if (scale == 1f) Modifier else {
         val s by animateFloatAsState(if (focused && ModernPrefs.scaleOn) scale else 1f,
@@ -945,7 +945,8 @@ internal fun MuiFocusBox(
                     focusChange(it.isFocused)
                 }
             }
-            .drawBehind {
+            // Guide/name boxes with no fill or glow have no background drawing.
+            .then(if (fill != null || glow) Modifier.drawBehind {
                 if (fill != null && fillAlpha > 0f) {
                     drawOutline(shape.createOutline(size, layoutDirection, this), fill, alpha = fillAlpha)
                 }
@@ -957,8 +958,8 @@ internal fun MuiFocusBox(
                         drawOutline(outsideOutline(shape, size, layoutDirection, this, w + i * 2.6.dp.toPx()), ringColor.copy(alpha = 0.115f * (1f - (i - 1) / 6f)), style = Stroke(2.8.dp.toPx()))
                     }
                 }
-            }
-            .drawWithContent {
+            } else Modifier)
+            .then(if (ring) Modifier.drawWithContent {
                 drawContent()
                 // The ring sits ON the outside edge of the box: its inner edge is the box edge and its corners are
                 // concentric with the box's own (never inset into the pill, never a different radius). In the accent colour. Raised above neighbours by the zIndex above.
@@ -969,7 +970,7 @@ internal fun MuiFocusBox(
                     if (g > 0f) drawOutline(outsideOutline(shape, size, layoutDirection, this, g / 2f), Color(0xFF0D0D0D), style = Stroke(g))
                     drawOutline(outsideOutline(shape, size, layoutDirection, this, g + w / 2f), ringColor, style = Stroke(w))
                 }
-            }
+            } else Modifier)
             .onKeyEvent { e ->
                 val ok = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
                 if (!ok || (click == null && long == null)) return@onKeyEvent false

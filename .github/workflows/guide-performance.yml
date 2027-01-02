@@ -1,7 +1,7 @@
 name: Large IPTV guide performance (isolated)
 on:
   push:
-    branches: [experiments/tv-guide-android-comparison]
+    branches: [experiments/tv-guide-render-cost]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ram: [1536, 1024]
+        ram: [1536]
     env:
       CI_USE_DEBUG_SIGNING: 'true'
       GUIDE_RAM_MIB: ${{ matrix.ram }}
@@ -75,7 +75,7 @@ jobs:
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:
-          BASE_SHA: ${{ inputs.baseline_sha || 'a320e4c6ee332a1810fe64d1d39c7baebdf18b62' }}
+          BASE_SHA: ${{ inputs.baseline_sha || 'ea08de2b98d51fe8c245632964f67274c54fbd70' }}
         run: |
           set -euo pipefail
           # The benchmark is self-contained. Existing upstream AndroidTest sources
@@ -132,7 +132,11 @@ jobs:
           for name in ChannelSortingReuseTest LiveTvLockedGroupTest GuideListSettingsChangesTest GuideCatalogueNoopTest; do
             cp "$backup/common/$test_path/$name.kt" "app/src/test/java/$test_path/"
           done
-          ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.ui.ChannelSortingReuseTest' --tests 'com.nuvio.tv.livetv.ui.LiveTvLockedGroupTest' --tests 'com.nuvio.tv.livetv.ui.GuideListSettingsChangesTest' --tests 'com.nuvio.tv.livetv.ui.GuideCatalogueNoopTest' --stacktrace
+          mkdir -p app/src/test/java/com/nuvio/tv/livetv/mui
+          for name in GuideTimelineTest GuideRowStepsTest MuiGuideRemoteActionsTest; do
+            cp "$backup/common/com/nuvio/tv/livetv/mui/$name.kt" app/src/test/java/com/nuvio/tv/livetv/mui/
+          done
+          ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.ui.ChannelSortingReuseTest' --tests 'com.nuvio.tv.livetv.ui.LiveTvLockedGroupTest' --tests 'com.nuvio.tv.livetv.ui.GuideListSettingsChangesTest' --tests 'com.nuvio.tv.livetv.ui.GuideCatalogueNoopTest' --tests 'com.nuvio.tv.livetv.mui.GuideTimelineTest' --tests 'com.nuvio.tv.livetv.mui.GuideRowStepsTest' --tests 'com.nuvio.tv.livetv.mui.MuiGuideRemoteActionsTest' --stacktrace
           mkdir -p out/combined-regressions
           cp app/build/test-results/testFullDebugUnitTest/TEST-*.xml out/combined-regressions/
           ./gradlew --stop
@@ -171,7 +175,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: guide-performance-results-${{ matrix.ram }}
+          name: guide-performance-render-results-${{ matrix.ram }}
           path: out/
           if-no-files-found: warn
           retention-days: 14

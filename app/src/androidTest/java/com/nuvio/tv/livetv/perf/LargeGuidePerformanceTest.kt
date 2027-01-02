@@ -147,7 +147,7 @@ class LargeGuidePerformanceTest {
             prefs.updateSettings { it.copy(showPreview = false, resumeLastInPreview = false,
                 autoPlayLastChannel = false, keepLiveOnHome = false, previewHomeChannels = false,
                 showAllChannelsGroup = true, groupDuplicateChannels = false,
-                openLiveTvTab = "guide", browseByChannelName = true, modernInterface = true) }
+                openLiveTvTab = "guide", browseByChannelName = true, modernInterface = true, showProgramTimes = true) }
         }
         repo.ensureLoaded()
         val start = now()
@@ -263,6 +263,27 @@ class LargeGuidePerformanceTest {
                     SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))[0]
                 focused.performSemanticsAction(SemanticsActions.RequestFocus) { it() }
                 focused.assertIsFocused()
+                if (label == "programme-check") {
+                    // Separate untimed journey: move from a channel name into its real
+                    // programme cells, then step through hours including off-screen cells.
+                    val matcher = hasText("Perf Programme 000001", substring = true) and
+                        SemanticsMatcher.expectValue(SemanticsProperties.Focused, true)
+                    fun currentTitle(): String? = compose.onAllNodes(matcher).fetchSemanticsNodes()
+                        .firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)
+                        ?.joinToString(" ") { it.text }
+                    var previous: String? = null
+                    repeat(5) {
+                        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+                        compose.waitUntil(30_000) {
+                            val text = currentTitle()
+                            text != null && text != previous
+                        }
+                        compose.onAllNodes(matcher)[0].assertIsDisplayed()
+                        previous = currentTitle()
+                    }
+                    focused.performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+                    focused.assertIsFocused()
+                }
                 val before = memory()
                 // Measure only the D-pad burst, excluding test setup and its semantic assertions.
                 scenario.onActivity { it.window.addOnFrameMetricsAvailableListener(listener, Handler(frameThread.looper)); attached = true }
