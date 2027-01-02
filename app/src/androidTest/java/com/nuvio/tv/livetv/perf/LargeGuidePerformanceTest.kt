@@ -365,4 +365,42 @@ class LargeGuidePerformanceTest {
             peak.close()
         }
     }
+    /** Persist a normal guest setup through production data stores before the
+     * exact synthetic archive is restored into the two nondebuggable builds. */
+    @Test fun prepareReleaseSeed() {
+        requireFixture()
+        runBlocking {
+            withTimeout(60_000) { prefs.activeProfileReady.first { it } }
+            assertEquals(1, prefs.currentPlaylists().size)
+            assertEquals("$base/playlist.m3u", prefs.currentPlaylists().single().url)
+        }
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).use { scenario ->
+            val ref = AtomicReference<MainActivity>()
+            scenario.onActivity { ref.set(it) }
+            val activity = requireNotNull(ref.get())
+            runBlocking {
+                val auth = withTimeout(60_000) { activity.authManager.authState.first {
+                    it !is com.nuvio.tv.domain.model.AuthState.Loading
+                } }
+                assertTrue("Synthetic guest only", auth !is com.nuvio.tv.domain.model.AuthState.FullAccount)
+                assertEquals(1, activity.profileManager.activeProfileId.value)
+                activity.experienceModeDataStore.setMode(com.nuvio.tv.domain.model.ExperienceMode.ADVANCED)
+                activity.experienceModeDataStore.setAddonSetupSkipped(true)
+                activity.layoutPreferenceDataStore.setLayout(com.nuvio.tv.domain.model.HomeLayout.MODERN)
+                activity.appOnboardingDataStore.setHasSeenAuthQrOnFirstLaunch(true)
+                activity.appOnboardingDataStore.setPlaylistSetupDone()
+                prefs.updateSettings { it.copy(openOn = "LIVE_TV", showInSidebar = true) }
+                withTimeout(30_000) { prefs.settings.first { it.openOn == "LIVE_TV" } }
+                assertTrue(activity.appOnboardingDataStore.state.first().hasSeenAuthQr)
+                assertTrue(!activity.appOnboardingDataStore.state.first().needsPlaylistSetup)
+            }
+            com.nuvio.tv.livetv.startup.StartPage.save(context, Screen.LiveTv.route, 1)
+            assertEquals(Screen.LiveTv.route, com.nuvio.tv.livetv.startup.StartPage.cachedRoute(context, 1))
+            // No benchmark timing includes this setup. Wait for pending SharedPreferences
+            // disk writes before archiving the disposable synthetic profile.
+            Thread.sleep(1000)
+        }
+    }
+
 }

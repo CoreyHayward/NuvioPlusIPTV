@@ -55,6 +55,11 @@ import json,sys
 m=json.load(open(sys.argv[1]))
 assert m["channels"]==int(sys.argv[2]) and m["matched"]==int(sys.argv[3])
 PY
+echo "Persisting guest onboarding and Live TV start route in synthetic seed"
+long_adb 180s shell am instrument -w -r -e class com.nuvio.tv.livetv.perf.LargeGuidePerformanceTest#prepareReleaseSeed \
+  -e guidePerfBase http://10.0.2.2:8765 -e guidePerfChannels "$count" \
+  -e guidePerfMapped "$mapped" -e guidePerfGroupSize "$group_size" -e guidePerfLabel guest-seed "$runner" | tee "$out/guest-seed.log"
+grep -Eq '^OK \(1 test\)' "$out/guest-seed.log"
 adb shell am force-stop "$pkg"
 archive="$RUNNER_TEMP/synthetic-guide-seed.tar"
 # App private files contain the synthetic data only. Keep the archive on this
