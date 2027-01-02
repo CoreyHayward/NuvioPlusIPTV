@@ -1,7 +1,7 @@
-name: 1GB selective minified release guide (isolated)
+name: 1GB fast channel cleaner minified release comparison (isolated)
 on:
   push:
-    branches: [experiments/tv-guide-selective-release]
+    branches: [experiments/tv-guide-fast-cleaner-release]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -93,7 +93,7 @@ jobs:
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:
-          BASE_SHA: ${{ inputs.baseline_sha || 'a320e4c6ee332a1810fe64d1d39c7baebdf18b62' }}
+          BASE_SHA: ${{ inputs.baseline_sha || 'bbe38978dd65037a3c38b0908e86607c69f41888' }}
         run: |
           set -euo pipefail
           # The benchmark is self-contained. Existing upstream AndroidTest sources
@@ -165,7 +165,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: selective-release-1gb-results
+          name: fast-cleaner-release-1gb-results
           path: out/
           if-no-files-found: warn
           retention-days: 14

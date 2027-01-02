@@ -66,6 +66,16 @@ internal object ChannelNameCleaner {
     private const val DECOR = """[★☆✦✧✪●◉◆◇▪■□▶~*•·]"""
     private const val QUALITY = """(?:HD|FHD|UHD|SD|4K|8K|HEVC|H\.?26[45]|RAW|50FPS|60FPS|FPS|ᴴᴰ|ᶠᴴᴰ|ᵁᴴᴰ)"""
 
+    // Every delimited rule necessarily contains at least one of these exact
+    // characters. This is only a negative filter, never a new cleaning rule.
+    private const val DELIMITERS = "[({｛【「《〔<])}｝】」》〕>:|｜➤►»/·•★☆✦✧✪●◉~*◆◇▪■□▶-–—"
+    private fun hasDelimiter(s: String) = s.any { it in DELIMITERS }
+    private fun hasBareSuffix(s: String): Boolean {
+        val end = s.indexOfLast { it == ' ' || it == '\t' || it == '\n' || it == '\r' || it == '\u000B' || it == '\u000C' }
+        return end >= 0 && s.substring(end + 1) in BARE_SAFE
+    }
+    private val qualityAtEnd by lazy { Regex("""\s+$QUALITY\s*$""") }
+
     private class Patterns(
         val prefixes: List<Regex>,
         val suffixes: List<Regex>,
@@ -117,6 +127,9 @@ internal object ChannelNameCleaner {
     fun clean(name: String): String {
         if (name.length < 3) return name
         val t = name.trim()
+        // A plain name without an eligible final code or quality token cannot
+        // be changed by any of the original regexes. Keep the original spacing.
+        if (!hasDelimiter(t) && !hasBareSuffix(t) && !qualityAtEnd.containsMatchIn(t)) return name
         val pt = p
         if (!pt.precheck.containsMatchIn(t)) return name
         var out = t
@@ -124,20 +137,22 @@ internal object ChannelNameCleaner {
         var changed = true
         while (changed && guard++ < 4) {
             changed = false
-            for (r in pt.prefixes) {
+            if (hasDelimiter(out)) for (r in pt.prefixes) {
                 val c = r.replaceFirst(out, "").trim()
                 if (c != out && hasRealName(c)) { out = c; changed = true }
             }
-            for (r in pt.suffixes) {
+            if (hasDelimiter(out)) for (r in pt.suffixes) {
                 val c = r.replaceFirst(out, "").trim()
                 if (c != out && hasRealName(c)) { out = c; changed = true }
             }
-            for (r in pt.beforeQuality) {
+            if (qualityAtEnd.containsMatchIn(out)) for (r in pt.beforeQuality) {
                 val c = r.replaceFirst(out, "").trim()
                 if (c != out && hasRealName(c)) { out = c; changed = true }
             }
-            val bareCut = pt.bareSuffix.replaceFirst(out, "").trim()
-            if (bareCut != out && hasRealName(bareCut) && bareCut.length >= 3) { out = bareCut; changed = true }
+            if (hasBareSuffix(out)) {
+                val bareCut = pt.bareSuffix.replaceFirst(out, "").trim()
+                if (bareCut != out && hasRealName(bareCut) && bareCut.length >= 3) { out = bareCut; changed = true }
+            }
         }
         return if (out == t) name else out
     }
