@@ -74,3 +74,62 @@ internal class ChannelNameProjectionCache {
         return result
     }
 }
+
+/** Only saved override keys need presence checks; do not retain every feed key. */
+internal fun existingOverrideKeys(channels: List<LiveChannel>, wanted: Set<String>): Set<String> {
+    if (wanted.isEmpty()) return emptySet()
+    val remaining = wanted.toHashSet()
+    val found = HashSet<String>()
+    for (channel in channels) {
+        if (remaining.remove(channel.key)) {
+            found += channel.key
+            if (remaining.isEmpty()) break
+        }
+    }
+    return found
+}
+
+/** Transform exactly once per item, retaining the published list if no item changed. */
+internal inline fun List<LiveChannel>.mapChannelChanges(transform: (LiveChannel) -> LiveChannel): List<LiveChannel> {
+    var result: ArrayList<LiveChannel>? = null
+    for ((index, channel) in withIndex()) {
+        val updated = transform(channel)
+        if (result == null && updated !== channel) {
+            val prefix = ArrayList<LiveChannel>(size)
+            val preceding = iterator()
+            repeat(index) { prefix.add(preceding.next()) }
+            result = prefix
+        }
+        result?.add(updated)
+    }
+    return result ?: this
+}
+
+/** "playlist|tvg-id" from a channel key, or null when the channel has no tvg-id. */
+internal fun stableChannelId(key: String): String? {
+    val parts = key.split('|', limit = 3)
+    if (parts.size < 3 || parts[1].isBlank()) return null
+    return parts[0] + "|" + parts[1]
+}
+
+internal fun <T> stableChannelIndex(byKey: Map<String, T>): Map<String, T> {
+    val out = HashMap<String, T>()
+    byKey.forEach { (k, v) -> stableChannelId(k)?.let { out.putIfAbsent(it, v) } }
+    return out
+}
+
+/** Picked logos take precedence; missing original keys alone can carry over by station id. */
+internal fun applyPickedChannelLogos(channels: List<LiveChannel>, picked: Map<String, String>): List<LiveChannel> {
+    if (picked.isEmpty()) return channels
+    val current = existingOverrideKeys(channels, picked.keys)
+    val byId = stableChannelIndex(picked.filterKeys {
+        it !in current && !com.nuvio.tv.livetv.model.ChannelPlacement.isPlacement(it)
+    })
+    return channels.mapChannelChanges { c ->
+        // In the usual exact-key case there is no fallback index. Don't split every
+        // channel key or allocate a temporary 60k-entry key set just to edit a logo.
+        val logo = picked[c.key] ?: if (byId.isEmpty()) null else stableChannelId(c.key)?.let { byId[it] }
+        if (logo == null || logo == c.logo) c
+        else c.copy(logo = logo, logoBackup = c.logo?.takeIf { it.isNotBlank() } ?: c.logoBackup)
+    }
+}

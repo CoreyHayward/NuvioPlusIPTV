@@ -57,7 +57,7 @@ class LiveTvChannelStore @Inject constructor(
         val names = nameProjection.resolve(channels, user, s, retain = { !PlaybackMemory.compact.value }) {
             named(channels, user, s)
         }
-        withPickedLogos(withLogos(names, epgLogos, preferEpg), user.channelLogos)
+        applyPickedChannelLogos(withLogos(names, epgLogos, preferEpg), user.channelLogos)
     }.flowOn(BackgroundWork.channelIndexing).stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val displayChannels = allDisplayChannels.forLiveTv(prefs.playlists)
@@ -98,7 +98,7 @@ class LiveTvChannelStore @Inject constructor(
         preferEpg: Set<String>
     ): List<LiveChannel> {
         if (epgLogos.isEmpty()) return channels
-        return channels.map { c ->
+        return channels.mapChannelChanges { c ->
             val fromGuide = epgLogos[c.key]
             val own = c.logo?.takeIf { it.isNotBlank() }
             val logo = if (c.sourceId in preferEpg) fromGuide ?: c.logo else own ?: fromGuide
@@ -125,14 +125,13 @@ class LiveTvChannelStore @Inject constructor(
             // channel has one, which stays the same when the name changes.
             // Only saved entries whose exact channel no longer exists are carried over, so two
             // channels sharing a tvg-id (ESPN and ESPN HD) never pick up each other's rename.
-            val currentKeys = if (user.channelNames.isEmpty() && user.channelNumbers.isEmpty()) emptySet()
-                else channels.mapTo(HashSet()) { it.key }
+            val currentKeys = existingOverrideKeys(channels, user.channelNames.keys + user.channelNumbers.keys)
             // A copy's own rename/number (saved under its spot tag) must never leak onto the
             // original through this carry-over: copies get theirs when their group is built.
-            val namesById = stableIndex(user.channelNames.filterKeys {
+            val namesById = stableChannelIndex(user.channelNames.filterKeys {
                 it !in currentKeys && !com.nuvio.tv.livetv.model.ChannelPlacement.isPlacement(it)
             })
-            val numbersById = stableIndex(user.channelNumbers.filterKeys {
+            val numbersById = stableChannelIndex(user.channelNumbers.filterKeys {
                 it !in currentKeys && !com.nuvio.tv.livetv.model.ChannelPlacement.isPlacement(it)
             })
             // Group names get the same cleaning when that's switched on. Worked out once per
@@ -143,8 +142,8 @@ class LiveTvChannelStore @Inject constructor(
                         com.nuvio.tv.livetv.model.ChannelNameEditor.clean(it, terms)
                     }
                 } else emptyMap()
-            channels.map { c ->
-                val id = if (namesById.isEmpty() && numbersById.isEmpty()) null else stableId(c.key)
+            channels.mapChannelChanges { c ->
+                val id = if (namesById.isEmpty() && numbersById.isEmpty()) null else stableChannelId(c.key)
                 val name = user.channelNames[c.key] ?: id?.let { namesById[it] }
                     ?: cleaned[c.key]?.let { if (auto) com.nuvio.tv.livetv.model.ChannelNameEditor.autoClean(it) else it }
                     ?: (if (auto) com.nuvio.tv.livetv.model.ChannelNameEditor.autoClean(c.name) else c.name)
@@ -248,34 +247,4 @@ class LiveTvChannelStore @Inject constructor(
         }
     }
 
-    /** "playlist|tvg-id" from a channel key, or null when the channel has no tvg-id. */
-    private fun stableId(key: String): String? {
-        val parts = key.split('|', limit = 3)
-        if (parts.size < 3 || parts[1].isBlank()) return null
-        return parts[0] + "|" + parts[1]
-    }
-
-    /**
-     * Logos picked with "Change Logo", over everything else. Like renames, kept by the channel's
-     * key and also by playlist + tvg-id, so a provider renaming "ESPN HD" to "ESPN FHD" keeps it.
-     */
-    private fun withPickedLogos(channels: List<LiveChannel>, picked: Map<String, String>): List<LiveChannel> {
-        if (picked.isEmpty()) return channels
-        val current = channels.mapTo(HashSet()) { it.key }
-        // As with renames: a logo picked for one copy spot stays on that spot.
-        val byId = stableIndex(picked.filterKeys {
-            it !in current && !com.nuvio.tv.livetv.model.ChannelPlacement.isPlacement(it)
-        })
-        return channels.map { c ->
-            val logo = picked[c.key] ?: stableId(c.key)?.let { byId[it] }
-            if (logo == null || logo == c.logo) c
-            else c.copy(logo = logo, logoBackup = c.logo?.takeIf { it.isNotBlank() } ?: c.logoBackup)
-        }
-    }
-
-    private fun <T> stableIndex(byKey: Map<String, T>): Map<String, T> {
-        val out = HashMap<String, T>()
-        byKey.forEach { (k, v) -> stableId(k)?.let { out.putIfAbsent(it, v) } }
-        return out
-    }
 }

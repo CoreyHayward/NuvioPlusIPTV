@@ -226,4 +226,119 @@ class ChannelDisplayChangesTest {
         }
         println("NAME_PROJECTION_MICROBENCH raw_ns=${rawTimes.sorted()[1]} reuse_ns=${cachedTimes.sorted()[1]} count=60000")
     }
+
+    private fun logoFixture(n: Int, key: String = "p|station$n|feed$n") = channel(n).copy(
+        key = key, logo = "https://example.test/original$n", logoBackup = "https://example.test/backup$n"
+    )
+
+    // The previous production algorithm, kept as an oracle for exact list behavior.
+    private fun oldPickedLogos(channels: List<LiveChannel>, picked: Map<String, String>): List<LiveChannel> {
+        if (picked.isEmpty()) return channels
+        val current = channels.mapTo(HashSet()) { it.key }
+        fun stable(key: String): String? {
+            val parts = key.split('|', limit = 3)
+            if (parts.size < 3 || parts[1].isBlank()) return null
+            return parts[0] + "|" + parts[1]
+        }
+        val byId = HashMap<String, String>()
+        picked.filterKeys { it !in current && !com.nuvio.tv.livetv.model.ChannelPlacement.isPlacement(it) }
+            .forEach { (k, v) -> stable(k)?.let { byId.putIfAbsent(it, v) } }
+        return channels.map { c ->
+            val logo = picked[c.key] ?: stable(c.key)?.let { byId[it] }
+            if (logo == null || logo == c.logo) c
+            else c.copy(logo = logo, logoBackup = c.logo?.takeIf { it.isNotBlank() } ?: c.logoBackup)
+        }
+    }
+
+    @Test
+    fun `sparse key presence stops when all requested entries are found`() {
+        val data = List(60_000) { logoFixture(it) }
+        var reads = 0
+        val counted = object : AbstractList<LiveChannel>() {
+            override val size get() = data.size
+            override fun get(index: Int): LiveChannel { reads++; return data[index] }
+        }
+        assertEquals(setOf(data[2].key, data[7].key), existingOverrideKeys(counted, setOf(data[2].key, data[7].key)))
+        assertEquals(8, reads)
+        reads = 0
+        assertEquals(setOf(data[7].key), existingOverrideKeys(counted, setOf(data[7].key, "removed")))
+        assertEquals(60_000, reads)
+        reads = 0
+        assertEquals(emptySet<String>(), existingOverrideKeys(counted, emptySet()))
+        assertEquals(0, reads)
+    }
+
+    @Test
+    fun `exact picks and missing-name carryover match old duplicate and copy rules`() {
+        val a = logoFixture(1, "p|shared|a")
+        val b = logoFixture(2, "p|shared|b")
+        val c = logoFixture(3, "p|other|new").copy(logo = null)
+        val d = logoFixture(4, "p||none")
+        val spot = com.nuvio.tv.livetv.model.ChannelPlacement.keyFor(a.key, "custom:copy")
+        val channels = listOf(a, b, c, d, logoFixture(5, a.key))
+        val picks = listOf(
+            mapOf(a.key to "new-a"),
+            linkedMapOf("p|shared|old" to "carry", "p|shared|older" to "later", b.key to "exact"),
+            mapOf("p|other|old" to "carry-other", "p||old" to "no-station", spot to "copy-logo"),
+            mapOf(a.key to a.logo!!, spot to "copy-only"), emptyMap()
+        )
+        for (map in picks) {
+            val expected = oldPickedLogos(channels, map)
+            val actual = applyPickedChannelLogos(channels, map)
+            assertEquals(expected, actual)
+            channels.indices.forEach { i ->
+                if (expected[i] === channels[i]) assertSame(channels[i], actual[i])
+            }
+        }
+    }
+
+    @Test
+    fun `identical transformations retain list and changed transformations preserve order`() {
+        val data = List(600) { logoFixture(it) }
+        assertSame(data, data.mapChannelChanges { it })
+        assertSame(data, applyPickedChannelLogos(data, mapOf(data[44].key to data[44].logo!!)))
+        assertSame(data, applyPickedChannelLogos(data, mapOf("removed|unrelated|old" to "irrelevant")))
+        for (index in listOf(0, 20, 599)) {
+            var calls = 0
+            val updated = data.mapChannelChanges { c -> calls++; if (c === data[index]) c.copy(name = "Edited") else c }
+            assertEquals(600, calls)
+            assertEquals("Edited", updated[index].name)
+            data.indices.filter { it != index }.forEach { assertSame(data[it], updated[it]) }
+        }
+    }
+
+    @Test
+    fun `sparse logo microbenchmark preserves the original exact output`() {
+        val channels = List(60_000) { logoFixture(it) }
+        val indexes = setOf(17, 14_000, 59_999)
+        val picked = indexes.associate { channels[it].key to "https://example.test/edited-$it" }
+        val expected = oldPickedLogos(channels, picked)
+        repeat(4) { assertEquals(expected, oldPickedLogos(channels, picked)); assertEquals(expected, applyPickedChannelLogos(channels, picked)) }
+        val old = ArrayList<Long>()
+        val fast = ArrayList<Long>()
+        val oldAlloc = ArrayList<Long>()
+        val fastAlloc = ArrayList<Long>()
+        val counter = runCatching {
+            val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+            val method = Class.forName("com.sun.management.ThreadMXBean").getMethod("getThreadAllocatedBytes", Long::class.javaPrimitiveType)
+            val read: () -> Long = { method.invoke(bean, Thread.currentThread().id) as Long }
+            read().takeIf { it >= 0 }?.let { read }
+        }.getOrNull()
+        repeat(9) {
+            val oldStart = counter?.invoke()
+            var start = System.nanoTime()
+            val previous = oldPickedLogos(channels, picked)
+            old += System.nanoTime() - start
+            if (oldStart != null) oldAlloc += counter!!.invoke() - oldStart
+            val fastStart = counter?.invoke()
+            start = System.nanoTime()
+            val current = applyPickedChannelLogos(channels, picked)
+            fast += System.nanoTime() - start
+            if (fastStart != null) fastAlloc += counter!!.invoke() - fastStart
+            assertEquals(expected, previous)
+            assertEquals(expected, current)
+            for (i in channels.indices) if (i !in indexes) assertSame(channels[i], current[i])
+        }
+        println("SPARSE_LOGO_MICROBENCH raw_ns=${old.sorted()[4]} fast_ns=${fast.sorted()[4]} count=${channels.size} overrides=${picked.size} raw_alloc=${oldAlloc.sorted().getOrNull(4)} fast_alloc=${fastAlloc.sorted().getOrNull(4)}")
+    }
 }
