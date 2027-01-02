@@ -20,7 +20,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -338,6 +338,16 @@ class LargeGuidePerformanceTest {
                     val channel = model.uiState.value.allVisibleChannels.getOrNull(guideIndex)
                     channel?.key == target.key && channel.logo == target.logo
                 }
+                compose.waitUntil(60_000) {
+                    val channel = model.displayChannels.value.getOrNull(targetIndex)
+                    channel?.key == target.key && channel.logo == target.logo
+                }
+                // The old v1 test clock could apply changes on a background snapshot
+                // sender (observed in the baseline), corrupting the slot table. v2 uses
+                // a queued StandardTestDispatcher. Drain pending UI work at teardown;
+                // do not include this stabilization in the navigation/propagation timings.
+                compose.waitForIdle()
+                instrumentation.waitForIdleSync()
                 report(label, JSONObject().put("firstRowsMs", firstRowsMs)
                     .put("logoUpdates", logoUpdates).put("navigationPeakMemory", navMemory).put("firstVisibleMs", firstVisibleMs)
                     .put("guideVisibleMs", guideVisibleMs).put("catalogueReadyObservedMs", catalogueReadyMs).put("groupSwitches", groupTimes)
