@@ -1,7 +1,7 @@
-name: API25 selective guide stress comparison (isolated)
+name: 1GB selective plus compact name sort (isolated)
 on:
   push:
-    branches: [experiments/tv-guide-selective-api28]
+    branches: [experiments/tv-selective-compact-sort]
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -80,7 +80,7 @@ jobs:
             ${{ runner.os }}-guide-gradle-v1-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}-
       - name: Compile benchmark APKs (no keys or publication)
         env:
-          BASE_SHA: ${{ inputs.baseline_sha || 'a320e4c6ee332a1810fe64d1d39c7baebdf18b62' }}
+          BASE_SHA: ${{ inputs.baseline_sha || '5062409dde751f7fa803fc5a32607fd65ca8e05a' }}
         run: |
           set -euo pipefail
           # The benchmark is self-contained. Existing upstream AndroidTest sources
@@ -132,10 +132,11 @@ jobs:
             mv "$backup/full" app/src/testFull/java
           }
           trap restore EXIT
-          mkdir -p app/src/test/java/com/nuvio/tv/livetv/home app/src/test/java/com/nuvio/tv/livetv/data
+          mkdir -p app/src/test/java/com/nuvio/tv/livetv/home app/src/test/java/com/nuvio/tv/livetv/data app/src/test/java/com/nuvio/tv/livetv/ui
           cp "$backup/common/com/nuvio/tv/livetv/home/HomeRowChannelsTest.kt" app/src/test/java/com/nuvio/tv/livetv/home/
           cp "$backup/common/com/nuvio/tv/livetv/data/ChannelDisplayChangesTest.kt" app/src/test/java/com/nuvio/tv/livetv/data/
-          ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.home.HomeRowChannelsTest' --tests 'com.nuvio.tv.livetv.data.ChannelDisplayChangesTest' --stacktrace
+          cp "$backup/common/com/nuvio/tv/livetv/ui/CompactChannelNameSortTest.kt" app/src/test/java/com/nuvio/tv/livetv/ui/
+          ./gradlew :app:testFullDebugUnitTest -PprCi=true -Pdebuggable=true --build-cache --tests 'com.nuvio.tv.livetv.home.HomeRowChannelsTest' --tests 'com.nuvio.tv.livetv.data.ChannelDisplayChangesTest' --tests 'com.nuvio.tv.livetv.ui.CompactChannelNameSortTest' --stacktrace
           mkdir -p out/combined-regressions
           cp app/build/test-results/testFullDebugUnitTest/TEST-*.xml out/combined-regressions/
           ./gradlew --stop
@@ -175,7 +176,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: api25-selective-stress-results-${{ matrix.ram }}
+          name: api25-selective-compact-sort-results-${{ matrix.ram }}
           path: out/
           if-no-files-found: warn
           retention-days: 14

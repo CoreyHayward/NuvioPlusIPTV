@@ -14,10 +14,47 @@ internal object ChannelNameSort {
 
     fun sort(channels: List<LiveChannel>): List<LiveChannel> {
         if (channels.size < 2) return channels
+        // A full lineup used to allocate a Pair for every feed plus TimSort's temporary
+        // reference array, even if the list was already in name order. Keep the original
+        // rows and sort compact integer positions instead. Equal keys always keep source order.
+        val source = if (channels is java.util.RandomAccess) channels else channels.toList()
         val matchers = ChannelNameMatchers()
-        val keyed = channels.mapTo(ArrayList(channels.size)) { it to key(it.name, matchers) }
-        keyed.sortWith { a, b -> compareNatural(a.second, b.second) }
-        return keyed.map { it.first }
+        val keys = Array(source.size) { key(source[it].name, matchers) }
+        var ordered = true
+        for (i in 1 until keys.size) {
+            if (compareNatural(keys[i - 1], keys[i]) > 0) { ordered = false; break }
+        }
+        if (ordered) return source
+        var positions = IntArray(keys.size) { it }
+        var scratch = IntArray(keys.size)
+        var width = 1
+        while (width < keys.size) {
+            var left = 0
+            while (left < keys.size) {
+                val middle = left + minOf(width, keys.size - left)
+                val right = middle + minOf(width, keys.size - middle)
+                if (middle == right || compareNatural(keys[positions[middle - 1]], keys[positions[middle]]) <= 0) {
+                    positions.copyInto(scratch, left, left, right)
+                } else {
+                    var a = left
+                    var b = middle
+                    var out = left
+                    while (a < middle && b < right) {
+                        // Left wins ties, including differently spelled equivalent natural keys.
+                        scratch[out++] = if (compareNatural(keys[positions[a]], keys[positions[b]]) <= 0) positions[a++] else positions[b++]
+                    }
+                    if (a < middle) positions.copyInto(scratch, out, a, middle)
+                    if (b < right) positions.copyInto(scratch, out, b, right)
+                }
+                left = right
+            }
+            val swap = positions
+            positions = scratch
+            scratch = swap
+            if (width >= keys.size - width) break
+            width *= 2
+        }
+        return ArrayList<LiveChannel>(source.size).apply { for (position in positions) add(source[position]) }
     }
 
     /** The part of [name] that's sorted on: plain lower-case letters and digits, tags in front left out. */
@@ -37,6 +74,8 @@ internal object ChannelNameSort {
         KEYS[name] = key
         return key
     }
+
+    internal fun clearCachedKeys() = KEYS.clear()
 
     private const val MAX_KEYS = 150_000
     private val KEYS = java.util.concurrent.ConcurrentHashMap<String, String>()
